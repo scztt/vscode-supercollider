@@ -185,6 +185,11 @@
                 "category": "SuperCollider"
             },
             {
+                "command": "supercollider.showSclangWindow",
+                "title": "Show sclang window",
+                "category": "SuperCollider"
+            },
+            {
                 "command": "supercollider.bootServer",
                 "title": "Boot server",
                 "category": "SuperCollider"

@@ -186,6 +186,14 @@ export async function activate(context: vscode.ExtensionContext) {
         }));
 
     context.subscriptions.push(vscode.commands.registerCommand(
+        'supercollider.showSclangWindow',
+        async () => {
+            await supercolliderContext.evaluateSnippet(
+                'Window.allWindows !? _.last !? _.front;'
+            );
+        }));
+
+    context.subscriptions.push(vscode.commands.registerCommand(
         'supercollider.bootServer',
         async () => {
             supercolliderContext.executeCommand('supercollider.internal.bootServer')

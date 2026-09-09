@@ -297,6 +297,23 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         });
     }
 
+    async evaluateSnippet(sourceCode: string): Promise<EvaluationResult | null> {
+        const document = vscode.workspace.textDocuments.find(
+            (doc) => doc.languageId === 'supercollider' && doc.uri.scheme === 'file'
+        );
+
+        if (!document) {
+            vscode.window.showWarningMessage(
+                'Open a SuperCollider file before running this command.'
+            );
+            return null;
+        }
+
+        const documentIdentifier = TextDocumentIdentifier.create(document.uri.toString());
+
+        return this.doEvaluate(documentIdentifier, sourceCode, null);
+    }
+
     async activate(outputChannel: vscode.OutputChannel, globalState: vscode.Memento) {
         if (this.activated) { return }
         let that = this;
