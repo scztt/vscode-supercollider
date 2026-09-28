@@ -223,6 +223,59 @@ interface EvaluateSelectionProvider {
     evaluateString(document: vscode.TextDocument, range: Range): vscode.ProviderResult<EvaluateSelectionRequest.EvaluateSelectionResult>;
 }
 
+// A region that has been evaluated via the "evaluate region by name" picker.
+// Tracked across files for the lifetime of the session, most-recent first.
+interface RecentRegion {
+    label: string,
+    uri: string,        // document uri, as passed to supercollider.evaluateSelection
+    range: any,         // lsp-style range, as passed to supercollider.evaluateSelection
+    fileName: string    // workspace-relative path, used as the group heading
+}
+
+// A quick pick entry. `lensIndex` points back into the code lens array for
+// regions in the current document; `recent` is set instead for entries in the
+// "recently evaluated" section, which may belong to another file.
+interface RegionItem extends vscode.QuickPickItem {
+    lensIndex?: number,
+    recent?: RecentRegion
+}
+
+// Label a file the way the picker shows it: relative to the workspace when it
+// lives inside one, otherwise just the basename.
+function workspaceRelative(uri: vscode.Uri): string {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    return folder
+        ? vscode.workspace.asRelativePath(uri, false)
+        : uri.path.split('/').pop() || uri.toString();
+}
+
+const MAX_RECENT_REGIONS = 32;
+let recentRegions: RecentRegion[] = [];
+
+function pushRecentRegion(entry: RecentRegion) {
+    // De-dupe on the region's identity (file + name) so re-running a region
+    // moves it to the top rather than filling the list with copies.
+    recentRegions = recentRegions.filter((r) => !(r.uri === entry.uri && r.label === entry.label));
+    recentRegions.unshift(entry);
+    recentRegions.length = Math.min(recentRegions.length, MAX_RECENT_REGIONS);
+}
+
+// Evaluate a recent region, bringing its document forward first. evaluateString()
+// reads the source text out of the *active* editor, so the document must be
+// focused before the range is evaluated or we would evaluate that range against
+// whatever file happens to be frontmost.
+async function evaluateRecentRegion(entry: RecentRegion) {
+    const uri = vscode.Uri.parse(entry.uri);
+    const active = vscode.window.activeTextEditor;
+
+    if (!active || active.document.uri.toString() !== uri.toString()) {
+        const document = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(document, { preserveFocus: false });
+    }
+
+    await vscode.commands.executeCommand('supercollider.evaluateSelection', entry.uri, entry.range);
+}
+
 export function registerEvaluateProvider(context: SuperColliderContext, provider): vscode.Disposable {
     let subscriptions: vscode.Disposable[] = [];
     let lastEvaluated: Map<Uri, string[]> = new Map();
@@ -289,21 +342,88 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     const lenses = await codeLensFeature.getProvider(document).provider.provideCodeLenses(document, cancel);
                     const symbols = await documentSymbolProvider.getProvider(document).provideDocumentSymbols(document, cancel);
 
-                    const options: vscode.QuickPickItem[] = lenses.map((lens, i) => {
-                        var regionName = symbols[i].name;
+                    // Items belonging to the current document. `recent` is set on
+                    // entries mirrored into the "recently evaluated" section so that
+                    // accepting either copy does the right thing.
+                    const options: RegionItem[] = lenses.map((lens, i) => {
                         return {
-                            label: regionName,
+                            label: symbols[i].name,
                             description: lens.command.command,
-                            command: lens.command.command,
+                            lensIndex: i,
                         }
                     });
 
-                    let quickPick = vscode.window.createQuickPick();
+                    const recentCount = vscode.workspace
+                        .getConfiguration()
+                        .get<number>('supercollider.evaluate.showRecentRegions', 5);
+
+                    // The recents section is grouped by file, so regions drawn from
+                    // several files read as a shallow tree rather than a flat jumble.
+                    // Files are ordered by their most recent region, and regions stay
+                    // in recency order within each file. Digit shortcuts are assigned
+                    // in the order items are finally displayed.
+                    const shown = recentCount > 0 ? recentRegions.slice(0, recentCount) : [];
+                    const byFile = new Map<string, RecentRegion[]>();
+                    for (const entry of shown) {
+                        const group = byFile.get(entry.fileName);
+                        if (group) {
+                            group.push(entry);
+                        } else {
+                            byFile.set(entry.fileName, [entry]);
+                        }
+                    }
+
+                    const recentItems: RegionItem[] = [];
+                    let digit = 0;
+
+                    let firstGroup = true;
+                    for (const [fileName, entries] of byFile) {
+                        // The first heading names the section as well as the file, so
+                        // the recents never open with two stacked separators.
+                        recentItems.push({
+                            label: firstGroup ? `recent - ${fileName}` : fileName,
+                            kind: vscode.QuickPickItemKind.Separator,
+                        });
+                        firstGroup = false;
+                        for (const entry of entries) {
+                            digit++;
+                            recentItems.push({
+                                label: entry.label,
+                                description: digit <= 9 ? `$(keyboard) ${digit}` : undefined,
+                                recent: entry,
+                                // Keep recents visible even while the user filters, so a
+                                // digit press is always unambiguous.
+                                alwaysShow: true,
+                            });
+                        }
+                    }
+
+                    // Digit -> recent entry, for the numeric shortcuts below.
+                    const byDigit = new Map<string, RegionItem>();
+                    recentItems
+                        .filter((item) => item.recent)
+                        .forEach((item, i) => {
+                            if (i < 9) byDigit.set(String(i + 1), item);
+                        });
+
+                    const items: RegionItem[] = recentItems.length > 0
+                        ? [
+                            ...recentItems,
+                            { label: 'all regions in this file', kind: vscode.QuickPickItemKind.Separator },
+                            ...options
+                        ]
+                        : options;
+
+                    let quickPick = vscode.window.createQuickPick<RegionItem>();
 
                     const lastRegions = lastEvaluated.get(document.uri) || [];
-                    quickPick.placeholder = 'Evaluate a region by name';
-                    quickPick.items = options;
+                    quickPick.title = 'Evaluate region';
+                    quickPick.placeholder = byDigit.size > 0
+                        ? `Evaluate a region by name - press 1-${byDigit.size} for a recent region`
+                        : 'Evaluate a region by name';
+                    quickPick.items = items;
                     quickPick.canSelectMany = true;
+                    quickPick.matchOnDetail = true;
 
                     const preselected = options.filter((item) => lastRegions.includes(item.label));
                     if (preselected.length == 1) {
@@ -313,7 +433,18 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     }
                     quickPick.show();
 
-                    const selection = await new Promise<readonly vscode.QuickPickItem[] | undefined>((resolve) => {
+                    const selection = await new Promise<readonly RegionItem[] | undefined>((resolve) => {
+                        // There is no per-item accelerator API, so a typed digit is
+                        // intercepted from the filter box and treated as an immediate
+                        // pick of the corresponding recent region.
+                        quickPick.onDidChangeValue((value) => {
+                            const item = byDigit.get(value);
+                            if (item) {
+                                quickPick.value = '';
+                                resolve([item]);
+                                quickPick.hide();
+                            }
+                        });
                         quickPick.onDidAccept(() => {
                             if (quickPick.selectedItems.length > 0) {
                                 resolve(quickPick.selectedItems);
@@ -329,13 +460,28 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     });
 
                     if (selection) {
-                        lastEvaluated.set(document.uri, selection.map((item) => item.label));
-                        for (let item of selection) {
+                        const fromThisFile = selection.filter((item) => !item.recent);
+                        if (fromThisFile.length > 0) {
+                            lastEvaluated.set(document.uri, fromThisFile.map((item) => item.label));
+                        }
 
-                            vscode.commands.executeCommand(
-                                'supercollider.evaluateSelection',
-                                ...lenses[options.indexOf(item)].command.arguments);
-                            ;
+                        for (let item of selection) {
+                            if (item.recent) {
+                                // May live in another file - focus it first.
+                                await evaluateRecentRegion(item.recent);
+                                pushRecentRegion(item.recent);
+                            } else {
+                                const lens = lenses[item.lensIndex];
+                                await vscode.commands.executeCommand(
+                                    'supercollider.evaluateSelection',
+                                    ...lens.command.arguments);
+                                pushRecentRegion({
+                                    label: item.label,
+                                    uri: lens.command.arguments[0],
+                                    range: lens.command.arguments[1],
+                                    fileName: workspaceRelative(document.uri),
+                                });
+                            }
                         }
                     }
                 }

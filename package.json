@@ -110,6 +110,12 @@
                         "default": true,
                         "description": "Use the workspace startup file (startup.scd) when starting sclang."
                     },
+                    "supercollider.evaluate.showRecentRegions": {
+                        "type": "number",
+                        "default": 5,
+                        "minimum": 0,
+                        "description": "How many recently evaluated regions to show at the top of the \"Evaluate region by name\" picker. Recent regions are tracked across files, grouped by file, and the first nine can be run by pressing 1-9. Set to 0 to disable the section."
+                    },
                     "supercollider.serverStatusString": {
                         "type": "string",
                         "default": "${icon} ${avgCPU}% ${peakCPU}% ${numUGens}u ${numSynths}s ${numGroups}s ${numSynthDefs}d",
