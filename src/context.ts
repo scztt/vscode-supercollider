@@ -30,7 +30,7 @@ const lspAddress = '127.0.0.1';
 
 const startingPort = 58110;
 const portIncrement = 10;
-const serverPortKey = 'supercollider.serverPortAllocations.2';
+const serverPortKey = 'supercollider.serverPortAllocations.3';
 const heartbeatIntervalMs = 60_000;
 const allocationTimeoutMs = heartbeatIntervalMs + 60_000;
 
@@ -50,9 +50,9 @@ class ServerPortRange implements Disposable {
     private instanceId: string;
     private heartbeatTimer: ReturnType<typeof setInterval>;
 
-    constructor(globalState: vscode.Memento) {
+    constructor(globalState: vscode.Memento, instanceId: string) {
         this.globalState = globalState;
-        this.instanceId = vscode.env.sessionId;
+        this.instanceId = instanceId;
 
         this.garbageCollect();
 
@@ -314,7 +314,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         return this.doEvaluate(documentIdentifier, sourceCode, null);
     }
 
-    async activate(outputChannel: vscode.OutputChannel, globalState: vscode.Memento) {
+    async activate(outputChannel: vscode.OutputChannel, globalState: vscode.Memento, instanceId: string) {
         if (this.activated) { return }
         let that = this;
 
@@ -329,7 +329,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         outputChannel.show();
 
         if (workspace.getConfiguration().get<boolean>('supercollider.sclang.autoAllocateServerPorts', true)) {
-            this.serverPorts = new ServerPortRange(globalState);
+            this.serverPorts = new ServerPortRange(globalState, instanceId);
         }
 
         const serverOptions: ServerOptions = function () {

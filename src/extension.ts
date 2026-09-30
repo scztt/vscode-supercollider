@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -33,6 +34,17 @@ export const internalCommands = [
 ];
 
 let supercolliderContext: SuperColliderContext = null;
+
+const instanceIdKey = 'supercollider.instanceId';
+
+function getInstanceId(context: vscode.ExtensionContext): string {
+    let id = context.workspaceState.get<string>(instanceIdKey);
+    if (!id) {
+        id = randomUUID();
+        context.workspaceState.update(instanceIdKey, id);
+    }
+    return id;
+}
 
 export async function activate(context: vscode.ExtensionContext) {
     // Register early, before VS Code tries to restore stale webview panels
@@ -85,7 +97,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 context.subscriptions.push(supercolliderContext);
             }
 
-            await supercolliderContext.activate(outputChannel, context.globalState);
+            await supercolliderContext.activate(outputChannel, context.globalState, getInstanceId(context));
             await supercolliderContext.startClient();
 
             sclangInfoPanel.setContext(supercolliderContext);
