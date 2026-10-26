@@ -130,7 +130,28 @@ export interface EvaluationResult {
 }
 
 export interface EvaluationDelegate {
-    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string): Promise<EvaluationResult>;
+    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user: string | null, range?: EvaluatedRange): Promise<EvaluationResult>
+}
+
+export interface EvaluatedRange {
+    start: { line: number, character: number };
+    end?: { line: number, character: number };
+}
+
+export class EvaluationUnavailableError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'EvaluationUnavailableError';
+    }
+}
+
+export class EvaluationTimeoutError extends Error {
+    readonly timeoutMs: number;
+    constructor(message: string, timeoutMs: number) {
+        super(message);
+        this.name = 'EvaluationTimeoutError';
+        this.timeoutMs = timeoutMs;
+    }
 }
 
 export interface CommandDelegate {
@@ -170,6 +191,9 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
     private _state: SclangState = 'stopped';
     private _stateChangeEmitter = new EventEmitter<SclangState>();
     readonly onStateChange = this._stateChangeEmitter.event;
+
+    private _evalGeneration = 0;
+    private _evalGenerationEmitter = new EventEmitter<number>();
 
     get state(): SclangState { return this._state; }
     private setState(state: SclangState) {
@@ -251,6 +275,8 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         }
         this.sclangProcess = null;
         this.setState('stopped');
+
+        this.incrementEvalGeneration();
     }
 
     dispose() {
@@ -271,6 +297,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         this.serverPorts = null;
         this._outputEventEmitter.dispose();
         this._stateChangeEmitter.dispose();
+        this._evalGenerationEmitter.dispose();
         this.globalState = null;
         this.outputChannel = null;
         this.client = null;
@@ -280,20 +307,95 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         let options = {
             useGlobalStartupFile: configuration.get<boolean>('supercollider.sclang.useGlobalStartupFile', true),
             useWorkspaceStartupFile: configuration.get<boolean>('supercollider.sclang.useWorkspaceStartupFile', true),
+            suggestedServerPortRange: this.serverPorts ? this.serverPorts.portRange() : null
         };
-
-        if (!!this.serverPorts) {
-            options['suggestedServerPortRange'] = this.serverPorts.portRange();
-        }
 
         return options;
     }
 
-    async doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user: string | null): Promise<EvaluationResult> {
+    async doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user: string | null, range?: EvaluatedRange): Promise<EvaluationResult> {
         return this.client.sendRequest("textDocument/evaluateSelection", {
             textDocument: textDocument,
             sourceCode: sourceCode,
-            user: user
+            user: user,
+            range: range
+        });
+    }
+
+    private incrementEvalGeneration() {
+        this._evalGeneration++;
+        this._evalGenerationEmitter.fire(this._evalGeneration);
+    }
+
+    async evaluateWithTimeout(
+        textDocument: TextDocumentIdentifier,
+        sourceCode: string,
+        user: string | null,
+        timeoutMs: number
+    ): Promise<EvaluationResult> {
+        if (this._state !== 'running') {
+            throw new EvaluationUnavailableError(
+                this._state === 'starting'
+                    ? 'sclang is still starting up (compiling the class library) — try again in a moment.'
+                    : 'sclang is not running. Start or restart it before evaluating.'
+            );
+        }
+        if (!this.client?.isRunning()) {
+            throw new EvaluationUnavailableError(
+                'The SuperCollider language client is not running. Restart sclang before evaluating.'
+            );
+        }
+
+        const generation = this._evalGeneration;
+
+        return new Promise<EvaluationResult>((resolve, reject) => {
+            let settled = false;
+            let timer: NodeJS.Timeout | undefined;
+
+            const finish = (fn: () => void) => {
+                if (settled) { return; }
+                settled = true;
+                if (timer) { clearTimeout(timer); }
+                generationSub.dispose();
+                fn();
+            };
+
+            // sclang died or was restarted while we were waiting.
+            const generationSub = this._evalGenerationEmitter.event(() => {
+                finish(() => reject(new EvaluationUnavailableError(
+                    'sclang stopped or restarted while this evaluation was in flight; '
+                    + 'the result was lost. Re-run it once sclang is back up.'
+                )));
+            });
+
+            // wall clock.
+            if (timeoutMs > 0) {
+                timer = setTimeout(() => {
+                    finish(() => reject(new EvaluationTimeoutError(
+                        `Evaluation did not return within ${timeoutMs}ms. sclang may be blocked `
+                        + '(an infinite loop, a modal dialog, a long synchronous operation, or a '
+                        + '.wait outside a Routine). The code may still be running.',
+                        timeoutMs
+                    )));
+                }, timeoutMs);
+
+                // Don't hold the event loop open on shutdown.
+                timer.unref?.();
+            }
+
+            this.doEvaluate(textDocument, sourceCode, user).then(
+                (result) => finish(() => {
+                    if (generation !== this._evalGeneration) {
+                        reject(new EvaluationUnavailableError(
+                            'sclang restarted while this evaluation was in flight; discarding a '
+                            + 'result that belongs to the previous interpreter.'
+                        ));
+                    } else {
+                        resolve(result);
+                    }
+                }),
+                (err) => finish(() => reject(err))
+            );
         });
     }
 

@@ -198,10 +198,10 @@ export function findRegion(lines: string[], lineIndex: number): { start: number,
 
 function currentDocumentRegion() {
     const activeTextEditor = vscode.window.activeTextEditor;
-    const document = activeTextEditor.document;
-
     if (!activeTextEditor)
         return null;
+
+    const document = activeTextEditor.document;
 
     let selection = activeTextEditor.selection;
     const lineIndex = selection.start.line;
@@ -285,9 +285,15 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
             'supercollider.evaluateSelection',
             async (documentUri, inputRange) => {
                 if (!documentUri && evaluateHelpSelection()) return;
-                const document = documentUri ? await vscode.workspace.openTextDocument(vscode.Uri.parse(documentUri)) : vscode.window.activeTextEditor.document;
+
+                const document = documentUri
+                    ? await vscode.workspace.openTextDocument(vscode.Uri.parse(documentUri))
+                    : vscode.window.activeTextEditor?.document;
+
+                if (!document) return;
+
                 // Now you have the TextDocument
-                let range: Range = (inputRange != null)
+                let range: Range | null = (inputRange != null)
                     ? new vscode.Selection(
                         new vscode.Position(inputRange['start']['line'], inputRange['start']['character']),
                         new vscode.Position(inputRange['end']['line'], inputRange['end']['character']))
@@ -307,6 +313,8 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
             'supercollider.evaluateLine',
             () => {
                 if (evaluateHelpSelection()) return;
+                if (!vscode.window.activeTextEditor) return;
+
                 const document = vscode.window.activeTextEditor.document;
                 const range = currentDocumentLine();
                 if (range !== null) {
@@ -319,6 +327,8 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
             'supercollider.evaluateRegion',
             () => {
                 if (evaluateHelpSelection()) return;
+                if (!vscode.window.activeTextEditor) return;
+
                 const document = vscode.window.activeTextEditor.document;
                 const range = currentDocumentRegion();
                 if (range !== null) {
@@ -330,6 +340,8 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
         vscode.commands.registerCommand(
             'supercollider.evaluateRegionByName',
             async () => {
+                if (!vscode.window.activeTextEditor) return;
+
                 const document = vscode.window.activeTextEditor.document;
                 let codeLensFeature = context.client.getFeature(vscodelc.CodeLensRequest.method);
                 let documentSymbolProvider = context.client.getFeature(vscodelc.DocumentSymbolRequest.method);
@@ -508,7 +520,11 @@ namespace EvaluateSelectionRequest {
     export interface EvaluateSelectionParams {
         textDocument: vscodelc.TextDocumentIdentifier,
         sourceCode: string,
-        guestUser?: string
+        guestUser?: string,
+        range?: {
+            start: { line: number, character: number },
+            end?: { line: number, character: number }
+        }
     }
 
     export interface EvaluateSelectionResult {
@@ -523,16 +539,24 @@ namespace EvaluateSelectionRequest {
 async function evaluateString(delegate: EvaluationDelegate, client, document: vscode.TextDocument, range: Range): Promise<EvaluateSelectionRequest.EvaluateSelectionResult> {
     const activeTextEditor = vscode.window.activeTextEditor;
     const liveshare = await vsls.getApi();
-    const isLiveShareGuest = liveshare?.session?.role == vsls.Role.Guest;
 
     if (!activeTextEditor)
-        return;
+        return { compileError: undefined, result: undefined, error: 'No active editor to evaluate in.' };
 
     const uri = vscode.Uri.file(document.fileName);
     const docIdentifier = vscodelc.TextDocumentIdentifier.create(uri.toString());
 
     const finishFunc = onStartEvaluate(activeTextEditor, range);
-    const result = delegate.doEvaluate(docIdentifier, activeTextEditor.document.getText(range));
+
+    const result = delegate.doEvaluate(
+        docIdentifier,
+        document.getText(range),
+        null,
+        {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character }
+        }
+    );
 
     result.then((result) => {
         if (result.result !== undefined) {
@@ -562,7 +586,6 @@ export class EvaluateSelectionFeature extends TextDocumentLanguageFeature<
     EvaluateSelectionOptions | boolean, EvaluateSelectionRegistrationOptions, EvaluateSelectionProvider, EvaluateSelectionMiddleware> {
 
     _context: SuperColliderContext;
-    _outputChannel: vscode.OutputChannel;
     _evaluationDelegate: EvaluationDelegate;
     private outputSubscription: vscode.Disposable | null = null;
 

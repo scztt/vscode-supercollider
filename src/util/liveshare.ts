@@ -1,6 +1,6 @@
 import { Command, Disposable, Event, EventEmitter, OutputChannel, Uri, window } from "vscode";
 import * as vsls from 'vsls';
-import { EvaluationDelegate, EvaluationResult, CommandDelegate, OutputMessage } from "../context";
+import { EvaluationDelegate, EvaluationResult, CommandDelegate, OutputMessage, EvaluatedRange } from "../context";
 import { internalCommands } from "../extension";
 import * as vscode from 'vscode';
 
@@ -9,6 +9,7 @@ interface EvaluateSelectionParams {
     textDocument: TextDocumentIdentifier;
     sourceCode: string;
     guestUser?: string;
+    range?: EvaluatedRange;
 }
 
 // Simple interface for TextDocumentIdentifier
@@ -18,8 +19,8 @@ interface TextDocumentIdentifier {
 
 export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, CommandDelegate {
     private _connected: boolean = false;
-    private _liveshare: vsls.LiveShare;
-    private _service: vsls.SharedServiceProxy = null;
+    private _liveshare: vsls.LiveShare | null = null;
+    private _service: vsls.SharedServiceProxy | null = null;
     private _outputChannel: OutputChannel;
 
     constructor() {
@@ -45,7 +46,7 @@ export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, Comm
 
         // @TODO: Improve error handling
         this._service = await this._liveshare.getSharedService('supercollider');
-        this._service.onNotify('textDocument/output', (message: OutputMessage) => {
+        this._service?.onNotify('textDocument/output', (message: OutputMessage) => {
             this._outputChannel.append(message.text);
         });
 
@@ -59,25 +60,28 @@ export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, Comm
         this._connected = false;
     }
 
-    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string): Promise<EvaluationResult> {
-        return this._service.request(
+    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string, range?: EvaluatedRange): Promise<EvaluationResult> {
+        return this._service?.request(
             'textDocument/evaluateSelection',
             [
                 textDocument.uri,
                 sourceCode,
-                user || this._liveshare.session.user?.userName || 'unknown',
+                user || this._liveshare?.session.user?.userName || 'unknown',
+                // The guest's document coordinates, so the host's server can
+                // report error positions against real lines.
+                range,
             ]);
     }
 
     doCommand(command: string, user: string | null): Promise<any> {
-        return this._service.request(command, [user]);
+        return this._service?.request(command, [user]);
     }
 }
 
 export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDelegate {
     private _connected: boolean = false;
-    private _liveshare: vsls.LiveShare;
-    private _service: vsls.SharedService = null;
+    private _liveshare: vsls.LiveShare | null = null;
+    private _service: vsls.SharedService | null = null;
     private _evaluationDelegate: EvaluationDelegate | null = null;
     private _commandDelegate: CommandDelegate | null = null;
     private _subscriptions: Disposable[] = [];
@@ -85,7 +89,7 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
 
     constructor(outputEvent: Event<OutputMessage>) {
         this._subscriptions.push(outputEvent((message: OutputMessage) => {
-            this._service.notify('textDocument/output', message);
+            this._service?.notify('textDocument/output', message);
         }));
     }
 
@@ -93,14 +97,14 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
         return this._peersChanged.event;
     }
 
-    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string): Promise<EvaluationResult> {
+    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string, range?: EvaluatedRange): Promise<EvaluationResult> {
         if (!this._evaluationDelegate) {
             return Promise.reject(new Error("No evaluation handler registered"));
         }
 
-        user = user || this._liveshare.session?.user?.userName || 'unknown';
+        user = user || this._liveshare?.session?.user?.userName || 'unknown';
 
-        return this._evaluationDelegate.doEvaluate(textDocument, sourceCode, user);
+        return this._evaluationDelegate.doEvaluate(textDocument, sourceCode, user, range);
     }
 
     doCommand(command: string, user?: string): void {
@@ -134,24 +138,24 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
         if (this._service) {
             for (const command of internalCommands) {
                 this._service.onRequest(command, async ([context, user]) => {
-                    return this._commandDelegate.doCommand(command, user);
+                    return this._commandDelegate?.doCommand(command, user);
                 });
             }
 
             this._service.onRequest(
                 'textDocument/evaluateSelection',
-                async ([context, docUri, sourceCode, guestUser]) => {
+                async ([context, docUri, sourceCode, guestUser, range]) => {
                     if (!this._evaluationDelegate) {
                         return { error: "No evaluation handler registered" };
                     }
 
                     docUri = docUri.replace("file:/", "vsls:/")
-                    docUri = this._liveshare.convertSharedUriToLocal(Uri.parse(docUri));
+                    docUri = this._liveshare?.convertSharedUriToLocal(Uri.parse(docUri));
 
                     try {
                         const textDocument: TextDocumentIdentifier = { uri: docUri.toString() };
                         // Forward the request to the delegate and return its response
-                        return await this._evaluationDelegate.doEvaluate(textDocument, sourceCode, guestUser);
+                        return await this._evaluationDelegate.doEvaluate(textDocument, sourceCode, guestUser, range);
                     } catch (error) {
                         return {
                             error: `Error handling evaluation: ${error.message || "Unknown error"}`
@@ -192,7 +196,7 @@ export async function onLiveshareSession(callback: (r: vsls.Role, s: string) => 
     return liveshare.onDidChangeSession((event: vsls.SessionChangeEvent) => {
         callback(
             event.session?.role || vsls.Role.None,
-            event.session?.id || null
+            event.session?.id || ""
         );
     });
 }
