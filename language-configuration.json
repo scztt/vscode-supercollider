@@ -1,27 +1,36 @@
 {
     "comments": {
-        // symbol used for single line comment. Remove this entry if your language does not support line comments
         "lineComment": "//",
-        // symbols used for start and end a block comment. Remove this entry if your language does not support block comments
         "blockComment": [ "/*", "*/" ]
     },
-    // symbols used as brackets
+    // Bracket matching and bracket-pair colouring. `|` is not a bracket: the
+    // same character is the `|`, `||` and `|>` operators, so pairing it
+    // mismatched every `a || b`. Brackets inside strings, comments, $c
+    // characters and 'symbols' are ignored (see tokenTypes in package.json).
     "brackets": [
         ["{", "}"],
         ["[", "]"],
-        ["(", ")"],
-        ["|", "|"]
+        ["(", ")"]
     ],
-    // symbols that are auto closed when typing
     "autoClosingPairs": [
         ["{", "}"],
         ["[", "]"],
         ["(", ")"],
-        ["\"", "\""],
-        ["'", "'"],
-        ["|", "|"]
+        { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+        { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+        // An argument list: `|` closes only when typed straight after `{`
+        // (or `{ `), so `||`, `|>` and `a | b` type normally.
+        { "open": "{|", "close": "|", "notIn": ["string", "comment"] },
+        { "open": "{ |", "close": "|", "notIn": ["string", "comment"] }
     ],
     "autoCloseBefore": ";:.,=}])>` \n\t",
+    "surroundingPairs": [
+        ["{", "}"],
+        ["[", "]"],
+        ["(", ")"],
+        ["\"", "\""],
+        ["'", "'"]
+    ],
     "folding": {
         "markers": {
             "start": "^\\s*//\\s*#?region\\b",
@@ -30,15 +39,9 @@
     },
     "wordPattern": "(-?\\d*\\.\\d\\w*)|([^\\`\\~\\!\\@\\#\\%\\^\\&\\*\\(\\)\\-\\=\\+\\[\\{\\]\\}\\\\\\|\\;\\:\\'\\\"\\,\\.\\<\\>\\/\\?\\s]+)",
     "indentationRules": {
+        // a line that leaves a { ( or [ open (outside a // comment or a string)
         "increaseIndentPattern": "^((?!\\/\\/).)*(\\{[^}\"'`]*|\\([^)\"'`]*|\\[[^\\]\"'`]*)$",
-        "decreaseIndentPattern": "^((?!.*?\\/\\*).*\\*/)?\\s*[\\}\\]].*$"
-    },
-    // symbols that that can be used to surround a selection
-    "surroundingPairs": [
-        ["{", "}"],
-        ["[", "]"],
-        ["(", ")"],
-        ["\"", "\""],
-        ["'", "'"]
-    ]
+        // a line that starts by closing one -- including the `)` ending a code block
+        "decreaseIndentPattern": "^((?!.*?\\/\\*).*\\*/)?\\s*[\\}\\]\\)].*$"
+    }
 }

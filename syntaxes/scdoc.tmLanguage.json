@@ -1,0 +1,626 @@
+{
+  "information_for_contributors": [
+    "This file is generated from syntaxes/src/scdoc.grammar.js -- edit that and run:",
+    "node syntaxes/src/scdoc.grammar.js"
+  ],
+  "name": "SCDoc",
+  "scopeName": "text.scdoc",
+  "fileTypes": [
+    "schelp"
+  ],
+  "patterns": [
+    {
+      "include": "#content"
+    }
+  ],
+  "repository": {
+    "content": {
+      "patterns": [
+        {
+          "include": "#code-block"
+        },
+        {
+          "include": "#raw-block"
+        },
+        {
+          "include": "#headers"
+        },
+        {
+          "include": "#sections"
+        },
+        {
+          "include": "#containers"
+        },
+        {
+          "include": "#inline"
+        }
+      ]
+    },
+    "code-block": {
+      "begin": "^[ \\t]*((?i:code))(::)[ \\t]*$",
+      "while": "^(?![ \\t]*::)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.scdoc"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.scdoc"
+        }
+      },
+      "contentName": "meta.embedded.block.supercollider",
+      "patterns": [
+        {
+          "match": "^[ \\t]*\\\\::",
+          "name": "constant.character.escape.scdoc"
+        },
+        {
+          "include": "source.supercollider"
+        }
+      ]
+    },
+    "raw-block": {
+      "begin": "^[ \\t]*((?i:teletype|math))(::)[ \\t]*$",
+      "while": "^(?![ \\t]*::)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.scdoc"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.scdoc"
+        }
+      },
+      "contentName": "markup.raw.block.scdoc",
+      "patterns": [
+        {
+          "match": "^[ \\t]*\\\\::",
+          "name": "constant.character.escape.scdoc"
+        }
+      ]
+    },
+    "headers": {
+      "patterns": [
+        {
+          "begin": "^[ \\t]*((?i:title|class))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.heading.1.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:section))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.heading.2.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:subsection))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.heading.3.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:subsubsection))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.heading.4.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:summary))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:related))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.underline.link.scdoc",
+          "patterns": [
+            {
+              "match": ",",
+              "name": "punctuation.separator.comma.scdoc"
+            },
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:categories))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "patterns": [
+            {
+              "match": "[,>]",
+              "name": "punctuation.separator.scdoc"
+            },
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:redirect|keyword))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:classtree))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "support.class.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        },
+        {
+          "match": "^[ \\t]*((?i:copymethod))(::)[ \\t]*([A-Z][A-Za-z0-9_]*)?[ \\t]*(\\*|-)?(\\S*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            },
+            "3": {
+              "name": "support.class.scdoc"
+            },
+            "4": {
+              "name": "punctuation.definition.method.scdoc"
+            },
+            "5": {
+              "name": "entity.name.function.scdoc"
+            }
+          }
+        },
+        {
+          "begin": "^[ \\t]*((?i:method|private))(::)",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "patterns": [
+            {
+              "match": "(\\()([^()]*)(\\))",
+              "captures": {
+                "1": {
+                  "name": "punctuation.definition.parameters.begin.scdoc"
+                },
+                "2": {
+                  "patterns": [
+                    {
+                      "match": "\\b[a-z][A-Za-z0-9_]*",
+                      "name": "variable.parameter.scdoc"
+                    }
+                  ]
+                },
+                "3": {
+                  "name": "punctuation.definition.parameters.end.scdoc"
+                }
+              }
+            },
+            {
+              "match": "[a-z][A-Za-z0-9_]*|[-<>@|&%*+/!?=]+",
+              "name": "entity.name.function.scdoc"
+            },
+            {
+              "match": ",",
+              "name": "punctuation.separator.comma.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "^[ \\t]*((?i:argument))(::)[ \\t]*",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "variable.parameter.scdoc",
+          "patterns": [
+            {
+              "include": "#inline"
+            }
+          ]
+        }
+      ]
+    },
+    "sections": {
+      "patterns": [
+        {
+          "match": "\\b((?i:description|classmethods|instancemethods|examples))(::)",
+          "captures": {
+            "1": {
+              "name": "markup.heading.2.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          }
+        },
+        {
+          "match": "\\b((?i:returns|discussion))(::)",
+          "captures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          }
+        }
+      ]
+    },
+    "containers": {
+      "begin": "\\b((?i:numberedlist|definitionlist|list|tree|table|footnote|warning|note))(::)",
+      "end": "::",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.scdoc"
+        },
+        "2": {
+          "name": "punctuation.definition.tag.scdoc"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.tag.scdoc"
+        }
+      },
+      "name": "meta.container.scdoc",
+      "patterns": [
+        {
+          "include": "#content"
+        }
+      ]
+    },
+    "inline": {
+      "patterns": [
+        {
+          "match": "\\\\(?:::|\\|\\||##)",
+          "name": "constant.character.escape.scdoc"
+        },
+        {
+          "match": "\\b((?i:code))(::)((?:\\\\::|[^:\\n]|:(?!:))*+)(::)",
+          "captures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            },
+            "3": {
+              "name": "meta.embedded.inline.supercollider",
+              "patterns": [
+                {
+                  "include": "source.supercollider"
+                }
+              ]
+            },
+            "4": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          }
+        },
+        {
+          "begin": "\\b((?i:code|teletype))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.inline.raw.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:math))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.inline.raw.math.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:link))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.underline.link.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            },
+            {
+              "match": "#",
+              "name": "punctuation.separator.link.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:image))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.underline.link.image.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            },
+            {
+              "match": "#",
+              "name": "punctuation.separator.link.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:anchor))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "entity.name.label.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:strong))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.bold.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:emphasis))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.italic.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "begin": "\\b((?i:soft))(::)",
+          "end": "::",
+          "beginCaptures": {
+            "1": {
+              "name": "entity.name.tag.scdoc"
+            },
+            "2": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.tag.scdoc"
+            }
+          },
+          "contentName": "markup.other.soft.scdoc",
+          "patterns": [
+            {
+              "match": "\\\\(?:::|\\|\\||##)",
+              "name": "constant.character.escape.scdoc"
+            }
+          ]
+        },
+        {
+          "match": "##",
+          "name": "punctuation.definition.list.begin.scdoc"
+        },
+        {
+          "match": "\\|\\|",
+          "name": "punctuation.separator.table.scdoc"
+        },
+        {
+          "match": "[a-zA-Z]+://[^ \\t\\n\\r:,]+",
+          "name": "markup.underline.link.scdoc"
+        },
+        {
+          "match": "::",
+          "name": "punctuation.definition.tag.scdoc"
+        }
+      ]
+    }
+  }
+}

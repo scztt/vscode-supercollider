@@ -12,3 +12,4 @@ models/**
 *.vsix
 **/*.ts
 **/*.map
+syntaxes/src/**

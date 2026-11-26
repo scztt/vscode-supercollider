@@ -2,43 +2,111 @@ import { FastMCP } from 'fastmcp';
 import { z } from 'zod';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 import { TextDocumentIdentifier } from 'vscode-languageclient/node';
-import { SuperColliderContext, EvaluationResult } from '../context';
+import {
+    SuperColliderContext,
+    EvaluationResult,
+    EvaluationTimeoutError,
+    EvaluationUnavailableError,
+} from '../context';
 import { findRegion } from '../commands/evaluate';
 
 let mcpServer: SuperColliderMcpServer | null = null;
+
+// HTTP-Stream endpoint path that FastMCP serves on.
+const MCP_ENDPOINT = '/mcp';
+
+// A class library recompile is slow but not unbounded; well past this, the
+// restart is wedged rather than slow.
+const RESTART_TIMEOUT_MS = 90000;
+
+/**
+ * Settle a promise no later than timeoutMs. The underlying work is abandoned,
+ * not cancelled — used only where the alternative is an MCP tool that never
+ * returns and takes the calling agent down with it.
+ */
+function withDeadline<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timer.unref?.();
+        promise.then(
+            (value) => { clearTimeout(timer); resolve(value); },
+            (err) => { clearTimeout(timer); reject(err); }
+        );
+    });
+}
 
 function getMcpConfigPath(): string | null {
     const folders = vscode.workspace.workspaceFolders;
     return folders?.[0] ? path.join(folders[0].uri.fsPath, '.mcp.json') : null;
 }
 
-async function readMcpPort(): Promise<number | null> {
-    const configPath = getMcpConfigPath();
-    if (!configPath) return null;
-    try {
-        const content = await fs.promises.readFile(configPath, 'utf-8');
-        const url = JSON.parse(content)?.mcpServers?.supercollider?.url;
-        const match = url?.match(/:(\d+)\//);
-        return match ? parseInt(match[1], 10) : null;
-    } catch {
-        return null;
-    }
+/**
+ * Ask the OS for a free port by binding to 0, then immediately closing.
+ * FastMCP doesn't accept port: 0, so we pre-resolve it ourselves.
+ *
+ * There's a microsecond-wide window between us closing the test socket and
+ * FastMCP binding the same port; if another process snatches it, FastMCP's
+ * start() throws EADDRINUSE and the caller surfaces the error.
+ */
+function pickFreePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.unref();
+        srv.on('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            if (addr && typeof addr === 'object') {
+                const port = addr.port;
+                srv.close(() => resolve(port));
+            } else {
+                srv.close(() => reject(new Error('failed to allocate port')));
+            }
+        });
+    });
 }
 
-async function writeMcpConfig(port: number) {
+/**
+ * Atomically write .mcp.json: write to a sibling tempfile, then rename. POSIX
+ * rename on the same filesystem is atomic, so a watching client never sees a
+ * partial / truncated file.
+ *
+ * Merges into existing .mcp.json so other MCP servers configured by the user
+ * survive.
+ */
+async function writeMcpConfig(port: number, outputChannel: vscode.OutputChannel) {
     const configPath = getMcpConfigPath();
     if (!configPath) return;
-    const config = {
+
+    let existing: { mcpServers?: Record<string, unknown> } & Record<string, unknown> = {};
+    try {
+        existing = JSON.parse(await fs.promises.readFile(configPath, 'utf-8'));
+    } catch {
+        // missing or unparseable — start fresh
+    }
+
+    const merged = {
+        ...existing,
         mcpServers: {
+            ...(existing.mcpServers ?? {}),
             supercollider: {
-                type: 'sse',
-                url: `http://localhost:${port}/sse`
-            }
-        }
+                type: 'http',
+                url: `http://127.0.0.1:${port}${MCP_ENDPOINT}`,
+            },
+        },
     };
-    await fs.promises.writeFile(configPath, JSON.stringify(config, null, 4) + '\n');
+
+    const tmp = configPath + '.tmp';
+    try {
+        await fs.promises.writeFile(tmp, JSON.stringify(merged, null, 4) + '\n');
+        await fs.promises.rename(tmp, configPath);
+        outputChannel.appendLine(`Wrote MCP config to ${configPath}`);
+    } catch (err) {
+        outputChannel.appendLine(`Failed to write ${configPath}: ${err}`);
+        try { await fs.promises.unlink(tmp); } catch { /* ignore */ }
+    }
 }
 
 export async function startMcpServer(outputChannel: vscode.OutputChannel): Promise<SuperColliderMcpServer | null> {
@@ -48,15 +116,16 @@ export async function startMcpServer(outputChannel: vscode.OutputChannel): Promi
     }
 
     try {
-        let port = await readMcpPort();
-        if (!port) {
-            port = Math.floor(Math.random() * 55536) + 10000;
-            await writeMcpConfig(port);
-        }
-
-        mcpServer = new SuperColliderMcpServer();
+        // Always allocate a fresh port — never trust whatever's in .mcp.json,
+        // since a stale port from a sibling workspace would silently route
+        // Claude in this window to the OTHER workspace's sclang.
+        const port = await pickFreePort();
+        mcpServer = new SuperColliderMcpServer(outputChannel);
         await mcpServer.start(port);
         outputChannel.appendLine(`MCP server started on port ${port}`);
+        // Write .mcp.json AFTER bind succeeds, so the file is never lying
+        // about where to find a live listener.
+        await writeMcpConfig(port, outputChannel);
         return mcpServer;
     } catch (err) {
         mcpServer = null;
@@ -75,14 +144,99 @@ export class SuperColliderMcpServer {
     private outputBuffer: string[] = [];
     private outputDisposable: vscode.Disposable | null = null;
     private maxOutputLines = 200;
+    private outputChannel: vscode.OutputChannel;
 
-    constructor() {
+    constructor(outputChannel: vscode.OutputChannel) {
+        this.outputChannel = outputChannel;
         this.server = new FastMCP({
             name: 'SuperCollider',
             version: '0.1.0',
+            instructions: [
+                'This server gives you direct access to the running sclang interpreter for the user\'s active SuperCollider workspace.',
+                '',
+                'PREFER these tools over filesystem search, file reads, or web lookups for SuperCollider tasks. Reasons:',
+                '- SC source lives in many locations (class library, Extensions, quarks). `goto_definition` and `find_methods` know all of them; Grep/Glob over the workspace will miss most class library and quark sources.',
+                '- SC documentation (SCDoc) is a parsed format with method-level structure. `render_help` returns properly-rendered markdown for a class, section, or specific method, including walking superclass docs. Reading the raw .schelp file misses this.',
+                '- `evaluate`, `evaluate_file`, and `evaluate_region` run code in the SAME sclang the user is using — same loaded classes, same Server, same current state. Spawning your own sclang via Bash loses all that context.',
+                '',
+                'Guidelines:',
+                '- Looking up a class or method? → `goto_definition` (single name) or `find_methods` (search by method name, optionally filtered by class).',
+                '- Reading documentation? → `render_help`. Use `methodName` to get just the docs for one method; use `section` to get a single section (description / classmethods / instancemethods / examples).',
+                '- Running code? → `evaluate` for ad-hoc snippets, `evaluate_region` to run a `(...)` block from a file (the same thing Cmd+Enter does in the editor), `evaluate_file` for a specific line range.',
+                '- Checking what just printed? → `get_post_window` returns the recent sclang output buffer.',
+                '- Inspecting what\'s running on the audio server? → `dump_node_tree`.',
+                '- Cleaning up before re-running? → `cmd_period` (stops all synths/routines, like Cmd+. in the editor).',
+                '- After editing a class (.sc) file, the new code is NOT loaded until you call `restart_sclang`.',
+                '',
+                'Fall back to filesystem tools / Bash only when: the user explicitly asks for it, the task is unrelated to SC (e.g. editing build configs, READMEs), or the tools above have actually failed (the failure mode is visible — they return errors, they don\'t silently produce wrong answers).',
+            ].join('\n'),
         });
 
         this.registerTools();
+        this.installSessionGuard();
+    }
+
+    /**
+     * Check that a connecting client's workspace roots match this VSCode
+     * workspace folder. Without this, a Claude instance running in VSCode
+     * workspace B can connect to workspace A's MCP port (e.g. because a stale
+     * .mcp.json got copied between projects) and end up executing code in the
+     * wrong sclang.
+     *
+     * Policy:
+     *   - Roots reported AND match our workspace -> allow (silent OK log).
+     *   - Roots reported AND none match           -> WARN + disconnect.
+     *   - No roots reported / capability absent   -> WARN, but allow.
+     */
+    private installSessionGuard() {
+        this.server.on('connect', ({ session }) => {
+            // Roots are sent by the client AFTER the initialize response,
+            // so we have to wait for ready before reading them.
+            session.waitForReady().then(() => {
+                const supportsRoots = session.clientCapabilities?.roots != null;
+                const roots = session.roots;
+                const ourFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+
+                if (!ourFolder) {
+                    this.outputChannel.appendLine('MCP session ready (no VSCode workspace open; skipping root check)');
+                    return;
+                }
+
+                if (!supportsRoots || roots.length === 0) {
+                    this.outputChannel.appendLine(
+                        `WARN: MCP client did not report any workspace roots ` +
+                        `(supportsRoots=${supportsRoots}, roots=${JSON.stringify(roots)}). ` +
+                        `Allowing connection, but cannot verify it belongs to this workspace (${ourFolder}).`
+                    );
+                    return;
+                }
+
+                const ourFolderResolved = path.resolve(ourFolder);
+                const matched = roots.some(r => {
+                    try {
+                        const rootPath = path.resolve(vscode.Uri.parse(r.uri).fsPath);
+                        // Match if the root IS our folder, or contains it, or is contained by it.
+                        return rootPath === ourFolderResolved
+                            || ourFolderResolved.startsWith(rootPath + path.sep)
+                            || rootPath.startsWith(ourFolderResolved + path.sep);
+                    } catch {
+                        return false;
+                    }
+                });
+
+                if (matched) {
+                    this.outputChannel.appendLine(
+                        `MCP session ready, workspace roots match (${JSON.stringify(roots.map(r => r.uri))})`
+                    );
+                } else {
+                    this.outputChannel.appendLine(
+                        `WARN: Refusing MCP session — client workspace roots ${JSON.stringify(roots.map(r => r.uri))} ` +
+                        `do not match this workspace (${ourFolder}). Disconnecting.`
+                    );
+                    session.close().catch(() => { });
+                }
+            }).catch(() => { /* session likely already closed */ });
+        });
     }
 
     setContext(context: SuperColliderContext) {
@@ -108,53 +262,147 @@ export class SuperColliderMcpServer {
         return this.context;
     }
 
-    private formatEvalResult(result: EvaluationResult): { content: { type: 'text', text: string }[], isError?: boolean } {
+    /**
+     * How long to wait for an evaluation before giving up and reporting back.
+     * An MCP caller is an agent, not a human watching a post window: it cannot
+     * see that sclang is wedged and cannot Cmd-. it, so a request that never
+     * returns blocks the agent indefinitely. Better to always answer, and say
+     * plainly that the code may still be running.
+     */
+    private get evalTimeoutMs(): number {
+        const configured = vscode.workspace
+            .getConfiguration()
+            .get<number>('supercollider.mcp.evaluateTimeout', 15000);
+        // 0 / negative would mean "wait forever", which is the bug we're fixing.
+        return (typeof configured === 'number' && configured > 0) ? configured : 15000;
+    }
+
+    /** Trim captured post output to the tail, so a chatty eval can't flood the reply. */
+    private static summarizePost(lines: string[], maxLines = 10): string | null {
+        // sclang's own result echo ("> ...") is already the tool's return value.
+        const cleaned = lines
+            .map(l => l.replace(/\s+$/, ''))
+            .filter(l => l.length > 0);
+
+        if (cleaned.length === 0) { return null; }
+
+        if (cleaned.length <= maxLines) {
+            return cleaned.join('\n');
+        }
+        const omitted = cleaned.length - maxLines;
+        return `… (${omitted} earlier line${omitted === 1 ? '' : 's'} omitted)\n`
+            + cleaned.slice(-maxLines).join('\n');
+    }
+
+    /**
+     * The single entry point for every tool that runs sclang code.
+     *
+     * Guarantees, in order of why they exist:
+     *  1. It ALWAYS settles. Never throws, never hangs — the worst case is a
+     *     text result explaining why there is no result. An MCP tool that
+     *     hangs takes the calling agent down with it.
+     *  2. Post-window output produced *during* the eval is captured and
+     *     appended, so `.postln` side effects come back without a second
+     *     round-trip to get_post_window.
+     *  3. Output is captured even on the failure paths — a timeout or an error
+     *     is exactly when the post window matters most.
+     */
+    private async runEval(
+        doc: TextDocumentIdentifier,
+        code: string,
+        options: { postLines?: number, settleMs?: number } = {}
+    ): Promise<{ content: { type: 'text', text: string }[], isError?: boolean }> {
+        const postLines = options.postLines ?? 10;
+        const startLen = this.outputBuffer.length;
+
+        const captured = (): string[] => this.outputBuffer.slice(startLen);
+
+        const withPost = (
+            body: string,
+            isError?: boolean
+        ): { content: { type: 'text', text: string }[], isError?: boolean } => {
+            // postLines: 0 means "never append post output" (render_help).
+            const post = postLines > 0
+                ? SuperColliderMcpServer.summarizePost(captured(), postLines)
+                : null;
+            const text = post ? `${body}\n\n--- post window ---\n${post}` : body;
+            return { content: [{ type: 'text' as const, text }], ...(isError ? { isError: true } : {}) };
+        };
+
+        let context: SuperColliderContext;
+        try {
+            context = this.requireContext();
+        } catch (err) {
+            return withPost(`ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`, true);
+        }
+
+        let result: EvaluationResult;
+        try {
+            result = await context.evaluateWithTimeout(doc, code, 'mcp', this.evalTimeoutMs);
+        } catch (err) {
+            if (err instanceof EvaluationTimeoutError) {
+                return withPost(
+                    `ERROR (timeout): ${err.message}\n`
+                    + 'Use cmd_period to stop running code, get_post_window to see what it printed, '
+                    + 'or restart_sclang if the interpreter is wedged.',
+                    true
+                );
+            }
+            if (err instanceof EvaluationUnavailableError) {
+                return withPost(`ERROR (unavailable): ${err.message}`, true);
+            }
+            // Transport-level rejection, or anything else we didn't anticipate.
+            return withPost(
+                `ERROR (evaluation failed): ${err instanceof Error ? err.message : String(err)}`,
+                true
+            );
+        }
+
+        // sclang answered, but the reply may have no usable shape: the liveshare
+        // path can resolve to undefined, and a field-less result is not "nil".
+        if (!result) {
+            return withPost('ERROR (evaluation failed): sclang returned no response object.', true);
+        }
+
+        // Optionally wait for async output (queryAllNodes and friends print
+        // after the request has already returned).
+        if (options.settleMs) {
+            await new Promise(r => setTimeout(r, options.settleMs));
+        }
+
         if (result.compileError) {
-            return {
-                content: [
-                    { type: 'text', text: `ERROR (compile): ${result.compileError}` },
-                ],
-                isError: true,
-            };
+            return withPost(`ERROR (compile): ${result.compileError}`, true);
         }
         if (result.error) {
-            return {
-                content: [
-                    { type: 'text', text: `ERROR (runtime): ${result.error}` },
-                ],
-                isError: true,
-            };
+            return withPost(`ERROR (runtime): ${result.error}`, true);
         }
-        return {
-            content: [
-                { type: 'text', text: result.result ?? '(no result)' },
-            ],
-        };
+        return withPost(result.result ?? '(no result)');
     }
 
     private registerTools() {
         // Evaluate arbitrary SuperCollider code
         this.server.addTool({
             name: 'evaluate',
-            description: 'Evaluate a SuperCollider code string in sclang and return the result. Use this to execute any SC code.',
+            description: 'Run SuperCollider code in the user\'s active sclang interpreter and return the result. PREFER this over spawning sclang via Bash — this runs in the same interpreter the user is editing in, sharing all loaded classes, the Server, and current variable state. Use for any ad-hoc SC expression: testing an idea, querying a value, calling a method, etc.',
             parameters: z.object({
                 code: z.string().describe('SuperCollider code to evaluate'),
+                postLines: z.number().int().min(0).max(200).default(10).describe('How many trailing lines of post-window output (from .postln etc.) to append to the result. 0 to omit.'),
             }),
             execute: async (args) => {
                 const doc: TextDocumentIdentifier = { uri: 'untitled:mcp-eval' };
-                const result = await this.requireContext().doEvaluate(doc, args.code, 'mcp');
-                return this.formatEvalResult(result);
+                return this.runEval(doc, args.code, { postLines: args.postLines });
             },
         });
 
         // Evaluate code from a file at a specific line range
         this.server.addTool({
             name: 'evaluate_file',
-            description: 'Evaluate SuperCollider code from a file at a specific line range. Lines are 1-indexed.',
+            description: 'Run a specific line range from a SuperCollider file in the user\'s active sclang. PREFER this over reading the file with Read and pasting into `evaluate` — error backtraces will reference the real file location instead of an untitled buffer. Lines are 1-indexed, inclusive.',
             parameters: z.object({
                 filePath: z.string().describe('Absolute path to the .sc or .scd file'),
                 startLine: z.number().int().min(1).describe('Start line (1-indexed, inclusive)'),
                 endLine: z.number().int().min(1).describe('End line (1-indexed, inclusive)'),
+                postLines: z.number().int().min(0).max(200).default(10).describe('How many trailing lines of post-window output (from .postln etc.) to append to the result. 0 to omit.'),
             }),
             execute: async (args) => {
                 const content = await fs.promises.readFile(args.filePath, 'utf-8');
@@ -169,18 +417,18 @@ export class SuperColliderMcpServer {
 
                 const uri = vscode.Uri.file(args.filePath).toString();
                 const doc: TextDocumentIdentifier = { uri };
-                const result = await this.requireContext().doEvaluate(doc, code, 'mcp');
-                return this.formatEvalResult(result);
+                return this.runEval(doc, code, { postLines: args.postLines });
             },
         });
 
         // Evaluate a parenthesis-delimited region containing the given line
         this.server.addTool({
             name: 'evaluate_region',
-            description: 'Evaluate a parenthesis-delimited region in a SuperCollider file. Finds the enclosing (...) region around the given line and evaluates it. This is equivalent to Cmd+Enter in the editor.',
+            description: 'Run the parenthesis-delimited `(...)` region containing a given line in a SuperCollider file. This is the exact same operation as Cmd+Enter / Ctrl+Enter in the editor and is the IDIOMATIC way SC users execute code. PREFER this over `evaluate_file` with hand-counted line ranges whenever the user points at a region — the parser finds the right block automatically.',
             parameters: z.object({
                 filePath: z.string().describe('Absolute path to the .sc or .scd file'),
                 line: z.number().int().min(1).describe('Any line number inside the region (1-indexed)'),
+                postLines: z.number().int().min(0).max(200).default(10).describe('How many trailing lines of post-window output (from .postln etc.) to append to the result. 0 to omit.'),
             }),
             execute: async (args) => {
                 const content = await fs.promises.readFile(args.filePath, 'utf-8');
@@ -199,15 +447,14 @@ export class SuperColliderMcpServer {
                 const code = lines.slice(region.start, region.end + 1).join('\n');
                 const uri = vscode.Uri.file(args.filePath).toString();
                 const doc: TextDocumentIdentifier = { uri };
-                const result = await this.requireContext().doEvaluate(doc, code, 'mcp');
-                return this.formatEvalResult(result);
+                return this.runEval(doc, code, { postLines: args.postLines });
             },
         });
 
         // Get recent post window output
         this.server.addTool({
             name: 'get_post_window',
-            description: 'Get recent output from the SuperCollider post window.',
+            description: 'Return recent lines from the sclang post window (stdout buffer). Use after `evaluate`/`evaluate_region` to see anything printed asynchronously — `.postln` output, error reports that arrived after the eval returned, server status messages, etc. The eval tools only return the final value; everything else lands here.',
             parameters: z.object({
                 lines: z.number().int().min(1).max(200).default(50).describe('Number of recent lines to return'),
             }),
@@ -220,9 +467,13 @@ export class SuperColliderMcpServer {
         // Stop all sounds
         this.server.addTool({
             name: 'cmd_period',
-            description: 'Stop all running sounds and scheduled tasks in SuperCollider (equivalent to Cmd+Period).',
+            description: 'Stop ALL running sounds, free all synths, and cancel all scheduled tasks. Same as Cmd+. in the editor. Use this before re-running code that allocates synths or starts patterns, to avoid stacking instances on top of each other.',
             execute: async () => {
-                this.requireContext().executeCommand('supercollider.internal.cmdPeriod');
+                try {
+                    this.requireContext().executeCommand('supercollider.internal.cmdPeriod');
+                } catch (err) {
+                    return `ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`;
+                }
                 return 'Stopped all sounds.';
             },
         });
@@ -230,9 +481,13 @@ export class SuperColliderMcpServer {
         // Boot server
         this.server.addTool({
             name: 'boot_server',
-            description: 'Boot the default SuperCollider audio server.',
+            description: 'Boot the default SuperCollider audio server (scsynth/supernova). Required before any tool that produces sound or manipulates audio buses can do useful work. No-op if the server is already running.',
             execute: async () => {
-                this.requireContext().executeCommand('supercollider.internal.bootServer');
+                try {
+                    this.requireContext().executeCommand('supercollider.internal.bootServer');
+                } catch (err) {
+                    return `ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`;
+                }
                 return 'Boot server command sent.';
             },
         });
@@ -240,9 +495,13 @@ export class SuperColliderMcpServer {
         // Reboot server
         this.server.addTool({
             name: 'reboot_server',
-            description: 'Reboot the default SuperCollider audio server.',
+            description: 'Stop and re-boot the default SuperCollider audio server, clearing all loaded synthdefs, buffers, and nodes. Use when the audio server has gotten into a bad state, or when you need a clean slate. Does NOT recompile the class library — use `restart_sclang` for that.',
             execute: async () => {
-                this.requireContext().executeCommand('supercollider.internal.rebootServer');
+                try {
+                    this.requireContext().executeCommand('supercollider.internal.rebootServer');
+                } catch (err) {
+                    return `ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`;
+                }
                 return 'Reboot server command sent.';
             },
         });
@@ -250,9 +509,13 @@ export class SuperColliderMcpServer {
         // Kill all servers
         this.server.addTool({
             name: 'kill_all_servers',
-            description: 'Kill all running SuperCollider audio servers.',
+            description: 'Force-kill every running scsynth/supernova process on the machine, including orphaned ones from prior sessions. Heavier hammer than `reboot_server` — use when a previous server is wedged on the audio device or holding ports the new server needs.',
             execute: async () => {
-                this.requireContext().executeCommand('supercollider.internal.killAllServers');
+                try {
+                    this.requireContext().executeCommand('supercollider.internal.killAllServers');
+                } catch (err) {
+                    return `ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`;
+                }
                 return 'Kill all servers command sent.';
             },
         });
@@ -260,9 +523,35 @@ export class SuperColliderMcpServer {
         // Restart sclang (recompiles class library)
         this.server.addTool({
             name: 'restart_sclang',
-            description: 'Restart the sclang interpreter. This recompiles the entire SuperCollider class library. Use after modifying .sc class files. Takes several seconds to complete.',
+            description: 'Restart the sclang interpreter and recompile the entire class library. REQUIRED after editing any .sc class file — those changes are not picked up until recompile. NOT needed after editing .scd script files (those are just re-evaluated). Takes several seconds. All current sclang state (variables, running routines) is lost.',
             execute: async () => {
-                await this.requireContext().restart();
+                let context: SuperColliderContext;
+                try {
+                    context = this.requireContext();
+                } catch (err) {
+                    return `ERROR (unavailable): ${err instanceof Error ? err.message : String(err)}`;
+                }
+
+                const startLen = this.outputBuffer.length;
+                // restart() catches its own failures and resolves either way,
+                // so a bare await would report success after a failed class
+                // library compile. Check the resulting state instead.
+                try {
+                    await withDeadline(
+                        context.restart(),
+                        RESTART_TIMEOUT_MS,
+                        `sclang did not finish restarting within ${RESTART_TIMEOUT_MS}ms.`
+                    );
+                } catch (err) {
+                    return `ERROR (restart): ${err instanceof Error ? err.message : String(err)}`;
+                }
+
+                const tail = SuperColliderMcpServer.summarizePost(this.outputBuffer.slice(startLen), 15);
+                if (context.state !== 'running') {
+                    return `ERROR (restart): sclang is '${context.state}' after restart — the class `
+                        + 'library likely failed to compile. Recent output:\n\n'
+                        + (tail ?? '(no output captured)');
+                }
                 return 'sclang restarted and class library recompiled.';
             },
         });
@@ -270,29 +559,24 @@ export class SuperColliderMcpServer {
         // Dump node tree and return the output
         this.server.addTool({
             name: 'dump_node_tree',
-            description: 'Dump the SuperCollider server node tree and return it. Shows all running synths and groups.',
+            description: 'Return the current audio server node tree: all running synths, groups, and their hierarchy. Use to verify a synth actually started, to find a running node\'s ID for `evaluate` calls, or to diagnose "I can\'t hear anything" issues. Set `controls: true` to also dump every synth\'s parameter values.',
             parameters: z.object({
                 controls: z.boolean().default(false).describe('Include control (parameter) values in the dump'),
             }),
             execute: async (args) => {
                 const code = `s.queryAllNodes(${args.controls})`;
                 const doc: TextDocumentIdentifier = { uri: 'untitled:mcp-eval' };
-                const startLen = this.outputBuffer.length;
-
-                await this.requireContext().doEvaluate(doc, code, 'mcp');
-
-                // queryAllNodes prints to post window asynchronously — give it time
-                await new Promise(r => setTimeout(r, 500));
-
-                const newLines = this.outputBuffer.slice(startLen);
-                return newLines.join('\n').trim() || '(no output received)';
+                // The node tree IS the post output here (queryAllNodes returns
+                // the Server and prints asynchronously), so keep the whole
+                // capture and wait for it to arrive before reading.
+                return this.runEval(doc, code, { postLines: this.maxOutputLines, settleMs: 500 });
             },
         });
 
         // Go to definition: find source location for a class or method name
         this.server.addTool({
             name: 'goto_definition',
-            description: 'Find the source file and line number for a SuperCollider class or method name. Returns file path and line number for each definition found.',
+            description: 'Find the source file and line number for a SuperCollider class or method. PREFER this over Grep/Glob for ANY SC symbol lookup — it queries the live sclang, so it sees the class library, every installed Extension, every quark, and every user-added path. A workspace grep will miss most of those. Pass a class name (e.g. "SinOsc") to locate that class, or a method name (e.g. "ar", "midicps") to locate every class that implements it. Returns file path + line number for each hit.',
             parameters: z.object({
                 name: z.string().describe('Class name (e.g. "SinOsc") or method name (e.g. "ar", "midicps")'),
             }),
@@ -328,15 +612,14 @@ export class SuperColliderMcpServer {
                     };
                     results.asCompileString
                 )`;
-                const result = await this.requireContext().doEvaluate(doc, code, 'mcp');
-                return this.formatEvalResult(result);
+                return this.runEval(doc, code);
             },
         });
 
         // Find methods: look up method signatures across all classes
         this.server.addTool({
             name: 'find_methods',
-            description: 'Find all implementations of a method name across all SuperCollider classes. Returns class, method name, arguments with defaults, and source location.',
+            description: 'List every class that implements a given method, along with that method\'s argument names, default values, and source location. PREFER this over Grep when you want to compare implementations across classes (e.g. "what does .ar look like on every UGen?") or check a method\'s signature without opening the file. Optionally pass `className` to filter to one class and its superclass chain — useful for "what does THIS class inherit and override?".',
             parameters: z.object({
                 name: z.string().describe('Method name to search for (e.g. "ar", "new", "play")'),
                 className: z.string().optional().describe('Optional: filter to methods on this class and its superclasses'),
@@ -373,8 +656,7 @@ export class SuperColliderMcpServer {
                         )
                     }.asCompileString
                 )`;
-                const result = await this.requireContext().doEvaluate(doc, code, 'mcp');
-                return this.formatEvalResult(result);
+                return this.runEval(doc, code);
             },
         });
 
@@ -382,10 +664,10 @@ export class SuperColliderMcpServer {
         this.server.addTool({
             name: 'render_help',
             description: [
-                'Render SuperCollider help documentation for a class or topic as markdown.',
-                'Can render the full document, a specific section, or a specific method.',
-                'Sections: "description", "classmethods", "instancemethods", "examples", or a custom section title.',
-                'Methods: use methodName param (e.g. "ar", "new") — searches both class and instance methods.',
+                'Return SuperCollider help documentation rendered as markdown.',
+                'PREFER this over reading raw .schelp / .html help files or web searches — it returns the canonical, parsed, properly-rendered doc, and for methods it walks the superclass chain to find inherited documentation that isn\'t in the subclass file.',
+                'Pass `methodName` to get docs for just one method (e.g. "ar", "play"); pass `section` to get one section ("description" / "classmethods" / "instancemethods" / "examples" / a custom title); omit both for the full document.',
+                'Use this whenever you need to remind yourself of a class\'s API, look up what arguments a method takes, or pull examples from the docs.',
             ].join(' '),
             parameters: z.object({
                 name: z.string().describe('Class name (e.g. "SinOsc") or topic path (e.g. "Guides/Getting-Started")'),
@@ -547,8 +829,9 @@ export class SuperColliderMcpServer {
                         }
                     }
                 )`;
-                const result = await this.requireContext().doEvaluate(doc, code, 'mcp');
-                const formatted = this.formatEvalResult(result);
+                // postLines: 0 — a rendered help document should not have
+                // unrelated post-window chatter appended to it.
+                const formatted = await this.runEval(doc, code, { postLines: 0 });
                 // Post-process: convert method signature headings to code blocks
                 // e.g. "### *ar(`freq`: 440, `phase`: 0)" → "```supercollider\n*ar(freq: 440, phase: 0)\n```"
                 if (!formatted.isError) {
@@ -571,7 +854,7 @@ export class SuperColliderMcpServer {
     async start(port: number) {
         await this.server.start({
             transportType: 'httpStream',
-            httpStream: { port },
+            httpStream: { port, host: '127.0.0.1' },
         });
     }
 

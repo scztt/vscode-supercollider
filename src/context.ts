@@ -575,7 +575,16 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         };
 
         const clientOptions: LanguageClientOptions = {
-            documentSelector: [{ scheme: 'file', language: 'supercollider' }],
+            // Help files are synced too (they were the supercollider language
+            // until scdoc was split out): evaluating a code:: example resolves
+            // the document by uri on the server.
+            documentSelector: [
+                { scheme: 'file', language: 'supercollider' },
+                { scheme: 'file', language: 'scdoc' },
+                // Unsaved buffers: synced under their untitled: URI, so the
+                // server has their text and can publish diagnostics to them.
+                { scheme: 'untitled', language: 'supercollider' },
+            ],
             synchronize: {
                 fileEvents: workspace.createFileSystemWatcher('**/*.{sc,scd}'),
             },

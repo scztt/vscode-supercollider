@@ -4,12 +4,11 @@ import * as vscode from 'vscode';
 import { workspace } from 'vscode';
 
 import * as defaults from './defaults';
-
 async function findSclangPath(pathHint: string) {
     pathHint = path.dirname(pathHint)
 
     const response = await vscode.window.showOpenDialog({
-        title: `SuperCollider ${defaults.sclangExecutable()} executable`,
+        title: `SuperCollider ${defaults.sclangExecutable()} executab5le`,
         defaultUri: vscode.Uri.file(pathHint),
         canSelectFiles: true,
         canSelectFolders: false,

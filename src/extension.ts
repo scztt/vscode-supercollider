@@ -14,7 +14,13 @@ import { ServerStatusBar } from './ServerStatusBar';
 import { ControlPanel } from './ControlPanel';
 import { SclangInfoWebviewProvider } from './SclangInfoPanel';
 import { SuperColliderFormatter } from './providers/FormattingProvider';
+import { IndentFoldingProvider } from './providers/IndentFoldingProvider';
 import { startMcpServer, getMcpServer } from './mcp/server';
+// TEMPORARY decoration/annotation feature demo — delete src/demo/ and these two lines.
+import { activateDecorationZoo } from './demo/DecorationZoo';
+import { activateDecorationBench } from './demo/DecorationBench';
+import { activateDecorationMini } from './demo/DecorationMini';
+import { activateTimeline } from './timeline';
 
 export const internalCommands = [
     'supercollider.internal.bootServer',
@@ -50,6 +56,18 @@ export async function activate(context: vscode.ExtensionContext) {
     // Register early, before VS Code tries to restore stale webview panels
     help.activate(context);
 
+    // TEMPORARY: in-editor decoration demo, active only for a document
+    // containing the `@decoration-zoo` marker. See demo/decoration-zoo.scd.
+    context.subscriptions.push(activateDecorationZoo(context));
+    context.subscriptions.push(activateDecorationBench(context));
+    context.subscriptions.push(activateDecorationMini(context));
+
+    // Records user code evaluations into the Timeline view. Subscribes to
+    // evaluationEvents; nothing else depends on it, so this line and
+    // src/timeline/ can be removed together.
+    const timeline = activateTimeline(context);
+    context.subscriptions.push(timeline);
+
     const outputChannel = vscode.window.createOutputChannel('supercollider', 'supercollider-log');
     context.subscriptions.push(outputChannel);
 
@@ -78,6 +96,12 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     });
 
+    // The LSP's folding provider contributes only a few special cases, and registering
+    // it suppresses VS Code's built-in indentation folding - so supply that separately.
+    context.subscriptions.push(
+        vscode.languages.registerFoldingRangeProvider({ language: 'supercollider' }, new IndentFoldingProvider())
+    );
+
     const configuration = workspace.getConfiguration();
     const formatterPath = configuration.get<string>('supercollider.sclang.formatterCmd');
     if (formatterPath && formatterPath.length > 0) {
@@ -96,6 +120,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 supercolliderContext = new SuperColliderContext();
                 context.subscriptions.push(supercolliderContext);
             }
+
+            timeline.observeSclangState(supercolliderContext);
 
             await supercolliderContext.activate(outputChannel, context.globalState, getInstanceId(context));
             await supercolliderContext.startClient();

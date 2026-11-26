@@ -19,6 +19,7 @@ import {
 
 import { SuperColliderContext, OutputMessage, EvaluationResult, EvaluationDelegate } from '../context';
 import { evaluateHelpSelection } from './help';
+import { announceEvaluation, EvaluationKind } from '../evaluationEvents';
 
 function ensure(target, key) {
     if (target[key] === void 0) {
@@ -55,6 +56,29 @@ const decoratorTimeout = 5000;
 
 import * as vsls from 'vsls';
 
+// Evaluation-result hovers carry a small-caps label, matching the alphabet the
+// LSP's own hover headers use (see LSPDatabase.sc: ᴄʟᴀꜱꜱ / ᴍᴇᴛʜᴏᴅ / ᴇɴᴠ ᴠᴀʀ).
+// Without one, a result hover and a class hover look alike on the same line.
+//
+// Not superscripted, and no bold name beside it: the LSP pairs "**SinOsc**" with
+// a <sup>ᴄʟᴀꜱꜱ</sup> because the name carries the information and the tag only
+// says what kind of thing it is. Here the tag IS the whole header, so a bold
+// "result" next to ʀᴇꜱᴜʟᴛ just said it twice.
+function resultHover(responseText: string, isError: boolean): MarkdownString {
+    const md = new MarkdownString();
+    md.appendMarkdown(isError ? 'ᴇʀʀᴏʀ\n\n---\n\n' : 'ʀᴇꜱᴜʟᴛ\n\n---\n\n');
+    // The payload is sclang output, not markdown: append it as a literal so a
+    // result containing *, _ or backticks is shown verbatim.
+    md.appendCodeblock(responseText, 'supercollider');
+    return md;
+}
+
+function pendingHover(): MarkdownString {
+    const md = new MarkdownString();
+    md.appendMarkdown('ʀᴜɴɴɪɴɢ');
+    return md;
+}
+
 // Start and end execution actions
 async function onEndEvaluate(textEditor: TextEditor, range: Range, responseText: string, isError: boolean, flashDelay: Promise<void>) {
     await flashDelay;
@@ -64,14 +88,14 @@ async function onEndEvaluate(textEditor: TextEditor, range: Range, responseText:
         textEditor.setDecorations(successDecorator, [])
         textEditor.setDecorations(errorDecorator, [{
             range: range,
-            hoverMessage: new MarkdownString(responseText),
+            hoverMessage: resultHover(responseText, true),
         }]);
     }
     else {
         textEditor.setDecorations(errorDecorator, [])
         textEditor.setDecorations(successDecorator, [{
             range: range,
-            hoverMessage: new MarkdownString(responseText)
+            hoverMessage: resultHover(responseText, false)
         }]);
     }
 }
@@ -83,7 +107,7 @@ function onStartEvaluate(textEditor: TextEditor, range: Range) {
     textEditor.setDecorations(errorDecorator, [])
     textEditor.setDecorations(evaluateDecorator, [{
         range: range,
-        hoverMessage: "Evaluated the thing"
+        hoverMessage: pendingHover()
     }]);
 
     setTimeout(() => {
@@ -133,14 +157,25 @@ function currentDocumentLine() {
 export function findRegion(lines: string[], lineIndex: number): { start: number, end: number } | null {
     const startRE = /^\(\s*(\/\/)?\s*(.*)\s*$/;
 
-    // Search backward for opening paren line
+    // Search backward for an opening paren line whose region actually encloses
+    // lineIndex. A nearer candidate may belong to a sibling region that already
+    // closed above the cursor - in that case keep searching outward.
     let start = lineIndex;
-    while (start >= 0 && !startRE.test(lines[start])) {
+    while (start >= 0) {
+        if (startRE.test(lines[start])) {
+            const end = findRegionEnd(lines, start);
+            if (end !== null && end >= lineIndex) {
+                return { start, end };
+            }
+        }
         start--;
     }
-    if (start < 0) return null;
+    return null;
+}
 
-    // Track paren depth forward from the start line
+// Scan forward from an opening paren line, returning the line index where the
+// region closes, or null if it never balances.
+function findRegionEnd(lines: string[], start: number): number | null {
     let parenDepth = 0;
     let inComment = false;
     let inLineComment = false;
@@ -193,7 +228,7 @@ export function findRegion(lines: string[], lineIndex: number): { start: number,
 
     if (parenDepth !== 0) return null;
 
-    return { start, end };
+    return end;
 }
 
 function currentDocumentRegion() {
@@ -220,60 +255,7 @@ function currentDocumentRegion() {
 }
 
 interface EvaluateSelectionProvider {
-    evaluateString(document: vscode.TextDocument, range: Range): vscode.ProviderResult<EvaluateSelectionRequest.EvaluateSelectionResult>;
-}
-
-// A region that has been evaluated via the "evaluate region by name" picker.
-// Tracked across files for the lifetime of the session, most-recent first.
-interface RecentRegion {
-    label: string,
-    uri: string,        // document uri, as passed to supercollider.evaluateSelection
-    range: any,         // lsp-style range, as passed to supercollider.evaluateSelection
-    fileName: string    // workspace-relative path, used as the group heading
-}
-
-// A quick pick entry. `lensIndex` points back into the code lens array for
-// regions in the current document; `recent` is set instead for entries in the
-// "recently evaluated" section, which may belong to another file.
-interface RegionItem extends vscode.QuickPickItem {
-    lensIndex?: number,
-    recent?: RecentRegion
-}
-
-// Label a file the way the picker shows it: relative to the workspace when it
-// lives inside one, otherwise just the basename.
-function workspaceRelative(uri: vscode.Uri): string {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    return folder
-        ? vscode.workspace.asRelativePath(uri, false)
-        : uri.path.split('/').pop() || uri.toString();
-}
-
-const MAX_RECENT_REGIONS = 32;
-let recentRegions: RecentRegion[] = [];
-
-function pushRecentRegion(entry: RecentRegion) {
-    // De-dupe on the region's identity (file + name) so re-running a region
-    // moves it to the top rather than filling the list with copies.
-    recentRegions = recentRegions.filter((r) => !(r.uri === entry.uri && r.label === entry.label));
-    recentRegions.unshift(entry);
-    recentRegions.length = Math.min(recentRegions.length, MAX_RECENT_REGIONS);
-}
-
-// Evaluate a recent region, bringing its document forward first. evaluateString()
-// reads the source text out of the *active* editor, so the document must be
-// focused before the range is evaluated or we would evaluate that range against
-// whatever file happens to be frontmost.
-async function evaluateRecentRegion(entry: RecentRegion) {
-    const uri = vscode.Uri.parse(entry.uri);
-    const active = vscode.window.activeTextEditor;
-
-    if (!active || active.document.uri.toString() !== uri.toString()) {
-        const document = await vscode.workspace.openTextDocument(uri);
-        await vscode.window.showTextDocument(document, { preserveFocus: false });
-    }
-
-    await vscode.commands.executeCommand('supercollider.evaluateSelection', entry.uri, entry.range);
+    evaluateString(document: vscode.TextDocument, range: Range, kind?: EvaluationKind, regionName?: string): vscode.ProviderResult<EvaluateSelectionRequest.EvaluateSelectionResult>;
 }
 
 export function registerEvaluateProvider(context: SuperColliderContext, provider): vscode.Disposable {
@@ -283,7 +265,7 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
     subscriptions.push(
         vscode.commands.registerCommand(
             'supercollider.evaluateSelection',
-            async (documentUri, inputRange) => {
+            async (documentUri, inputRange, regionName?: string) => {
                 if (!documentUri && evaluateHelpSelection()) return;
 
                 const document = documentUri
@@ -304,7 +286,9 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                 }
 
                 if (range !== null) {
-                    provider.evaluateString(document, range)
+                    // A caller-supplied range comes from a CodeLens or the
+                    // "by name" picker, which names the region it ran.
+                    provider.evaluateString(document, range, inputRange != null ? 'region' : 'selection', regionName)
                 }
             }));
 
@@ -318,7 +302,7 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                 const document = vscode.window.activeTextEditor.document;
                 const range = currentDocumentLine();
                 if (range !== null) {
-                    provider.evaluateString(document, range)
+                    provider.evaluateString(document, range, 'line')
                 }
             }));
 
@@ -332,7 +316,7 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                 const document = vscode.window.activeTextEditor.document;
                 const range = currentDocumentRegion();
                 if (range !== null) {
-                    provider.evaluateString(document, range)
+                    provider.evaluateString(document, range, 'region')
                 }
             }));
 
@@ -354,88 +338,21 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     const lenses = await codeLensFeature.getProvider(document).provider.provideCodeLenses(document, cancel);
                     const symbols = await documentSymbolProvider.getProvider(document).provideDocumentSymbols(document, cancel);
 
-                    // Items belonging to the current document. `recent` is set on
-                    // entries mirrored into the "recently evaluated" section so that
-                    // accepting either copy does the right thing.
-                    const options: RegionItem[] = lenses.map((lens, i) => {
+                    const options: vscode.QuickPickItem[] = lenses.map((lens, i) => {
+                        var regionName = symbols[i].name;
                         return {
-                            label: symbols[i].name,
+                            label: regionName,
                             description: lens.command.command,
-                            lensIndex: i,
+                            command: lens.command.command,
                         }
                     });
 
-                    const recentCount = vscode.workspace
-                        .getConfiguration()
-                        .get<number>('supercollider.evaluate.showRecentRegions', 5);
-
-                    // The recents section is grouped by file, so regions drawn from
-                    // several files read as a shallow tree rather than a flat jumble.
-                    // Files are ordered by their most recent region, and regions stay
-                    // in recency order within each file. Digit shortcuts are assigned
-                    // in the order items are finally displayed.
-                    const shown = recentCount > 0 ? recentRegions.slice(0, recentCount) : [];
-                    const byFile = new Map<string, RecentRegion[]>();
-                    for (const entry of shown) {
-                        const group = byFile.get(entry.fileName);
-                        if (group) {
-                            group.push(entry);
-                        } else {
-                            byFile.set(entry.fileName, [entry]);
-                        }
-                    }
-
-                    const recentItems: RegionItem[] = [];
-                    let digit = 0;
-
-                    let firstGroup = true;
-                    for (const [fileName, entries] of byFile) {
-                        // The first heading names the section as well as the file, so
-                        // the recents never open with two stacked separators.
-                        recentItems.push({
-                            label: firstGroup ? `recent - ${fileName}` : fileName,
-                            kind: vscode.QuickPickItemKind.Separator,
-                        });
-                        firstGroup = false;
-                        for (const entry of entries) {
-                            digit++;
-                            recentItems.push({
-                                label: entry.label,
-                                description: digit <= 9 ? `$(keyboard) ${digit}` : undefined,
-                                recent: entry,
-                                // Keep recents visible even while the user filters, so a
-                                // digit press is always unambiguous.
-                                alwaysShow: true,
-                            });
-                        }
-                    }
-
-                    // Digit -> recent entry, for the numeric shortcuts below.
-                    const byDigit = new Map<string, RegionItem>();
-                    recentItems
-                        .filter((item) => item.recent)
-                        .forEach((item, i) => {
-                            if (i < 9) byDigit.set(String(i + 1), item);
-                        });
-
-                    const items: RegionItem[] = recentItems.length > 0
-                        ? [
-                            ...recentItems,
-                            { label: 'all regions in this file', kind: vscode.QuickPickItemKind.Separator },
-                            ...options
-                        ]
-                        : options;
-
-                    let quickPick = vscode.window.createQuickPick<RegionItem>();
+                    let quickPick = vscode.window.createQuickPick();
 
                     const lastRegions = lastEvaluated.get(document.uri) || [];
-                    quickPick.title = 'Evaluate region';
-                    quickPick.placeholder = byDigit.size > 0
-                        ? `Evaluate a region by name - press 1-${byDigit.size} for a recent region`
-                        : 'Evaluate a region by name';
-                    quickPick.items = items;
+                    quickPick.placeholder = 'Evaluate a region by name';
+                    quickPick.items = options;
                     quickPick.canSelectMany = true;
-                    quickPick.matchOnDetail = true;
 
                     const preselected = options.filter((item) => lastRegions.includes(item.label));
                     if (preselected.length == 1) {
@@ -445,18 +362,7 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     }
                     quickPick.show();
 
-                    const selection = await new Promise<readonly RegionItem[] | undefined>((resolve) => {
-                        // There is no per-item accelerator API, so a typed digit is
-                        // intercepted from the filter box and treated as an immediate
-                        // pick of the corresponding recent region.
-                        quickPick.onDidChangeValue((value) => {
-                            const item = byDigit.get(value);
-                            if (item) {
-                                quickPick.value = '';
-                                resolve([item]);
-                                quickPick.hide();
-                            }
-                        });
+                    const selection = await new Promise<readonly vscode.QuickPickItem[] | undefined>((resolve) => {
                         quickPick.onDidAccept(() => {
                             if (quickPick.selectedItems.length > 0) {
                                 resolve(quickPick.selectedItems);
@@ -472,28 +378,14 @@ export function registerEvaluateProvider(context: SuperColliderContext, provider
                     });
 
                     if (selection) {
-                        const fromThisFile = selection.filter((item) => !item.recent);
-                        if (fromThisFile.length > 0) {
-                            lastEvaluated.set(document.uri, fromThisFile.map((item) => item.label));
-                        }
-
+                        lastEvaluated.set(document.uri, selection.map((item) => item.label));
                         for (let item of selection) {
-                            if (item.recent) {
-                                // May live in another file - focus it first.
-                                await evaluateRecentRegion(item.recent);
-                                pushRecentRegion(item.recent);
-                            } else {
-                                const lens = lenses[item.lensIndex];
-                                await vscode.commands.executeCommand(
-                                    'supercollider.evaluateSelection',
-                                    ...lens.command.arguments);
-                                pushRecentRegion({
-                                    label: item.label,
-                                    uri: lens.command.arguments[0],
-                                    range: lens.command.arguments[1],
-                                    fileName: workspaceRelative(document.uri),
-                                });
-                            }
+
+                            vscode.commands.executeCommand(
+                                'supercollider.evaluateSelection',
+                                ...lenses[options.indexOf(item)].command.arguments,
+                                item.label);
+                            ;
                         }
                     }
                 }
@@ -536,22 +428,41 @@ namespace EvaluateSelectionRequest {
     export const type = new ProtocolRequestType<EvaluateSelectionParams, EvaluateSelectionResult, never, void, EvaluateSelectionRegistrationOptions>(method);
 }
 
-async function evaluateString(delegate: EvaluationDelegate, client, document: vscode.TextDocument, range: Range): Promise<EvaluateSelectionRequest.EvaluateSelectionResult> {
+async function evaluateString(delegate: EvaluationDelegate, client, document: vscode.TextDocument, range: Range, kind: EvaluationKind = 'unknown', regionName?: string): Promise<EvaluateSelectionRequest.EvaluateSelectionResult> {
     const activeTextEditor = vscode.window.activeTextEditor;
     const liveshare = await vsls.getApi();
 
     if (!activeTextEditor)
         return { compileError: undefined, result: undefined, error: 'No active editor to evaluate in.' };
 
-    const uri = vscode.Uri.file(document.fileName);
+    // A co-op guest's documents are shared ones (vsls:, p2p-live-share:): send
+    // their URI as is, and the host maps it to its own file. An untitled
+    // buffer is sent as is too (untitled:Untitled-1): it is synced under that
+    // URI, and diagnostics published to it land on the editor. Rewriting it as
+    // Uri.file(fileName) made file:///Untitled-1, a file no editor shows.
+    const uri = document.uri.scheme === 'file' ? vscode.Uri.file(document.fileName) : document.uri;
     const docIdentifier = vscodelc.TextDocumentIdentifier.create(uri.toString());
+
+    const sourceCode = document.getText(range);
 
     const finishFunc = onStartEvaluate(activeTextEditor, range);
 
+    // Announce this evaluation for anything keeping a record of them (see
+    // evaluationEvents.ts). With no subscribers this is a no-op, and a
+    // subscriber cannot affect the evaluation.
+    const announceFinish = announceEvaluation({
+        document: uri,
+        range,
+        sourceCode,
+        kind,
+        regionName,
+    });
+    // Pass where this text came from: the server maps snippet positions back
+    // onto document lines with it, and defaults to the top of the file without.
     const result = delegate.doEvaluate(
         docIdentifier,
-        document.getText(range),
-        null,
+        sourceCode,
+        undefined,
         {
             start: { line: range.start.line, character: range.start.character },
             end: { line: range.end.line, character: range.end.character }
@@ -563,17 +474,24 @@ async function evaluateString(delegate: EvaluationDelegate, client, document: vs
             // const prefix = '⇒ ';
             // vscode.window.showInformationMessage(prefix + result.result);
             finishFunc(result.result, false);
+            announceFinish('ok', result.result);
         }
         else if (result.compileError !== undefined) {
             // const prefix = '⇏ ';
             // vscode.window.showErrorMessage(prefix + result.compileError);
             finishFunc(result.compileError, true);
+            announceFinish('compileError', result.compileError);
         }
         else if (result.error !== undefined) {
             // const prefix = '⇏ ';
             // vscode.window.showErrorMessage(prefix + result.error);
             finishFunc(result.error, true);
+            announceFinish('error', result.error);
         }
+    }, (err) => {
+        // A rejected request still settles the announcement, so a recorder
+        // does not keep a pending entry for ever.
+        announceFinish('error', err instanceof Error ? err.message : String(err));
     });
 
     return result;
@@ -616,12 +534,12 @@ export class EvaluateSelectionFeature extends TextDocumentLanguageFeature<
 
     registerLanguageProvider(): [vscode.Disposable, EvaluateSelectionProvider] {
         const provider: EvaluateSelectionProvider = {
-            evaluateString: (document: vscode.TextDocument, range: Range) => {
+            evaluateString: (document: vscode.TextDocument, range: Range, kind?: EvaluationKind, regionName?: string) => {
                 const that = this;
                 const client = this._client;
 
                 const provideEvaluateSelection = (document: vscode.TextDocument, range: Range) => {
-                    return evaluateString(that._evaluationDelegate, client, document, range);
+                    return evaluateString(that._evaluationDelegate, client, document, range, kind, regionName);
                 };
 
                 return provideEvaluateSelection(document, range);

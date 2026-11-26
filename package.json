@@ -18,7 +18,9 @@
     },
     "activationEvents": [
         "onLanguage:supercollider",
-        "workspaceContains:**/{*.sc,*.scd}"
+        "onLanguage:scdoc",
+        "workspaceContains:**/{*.sc,*.scd}",
+        "onView:timeline"
     ],
     "main": "./out/extension.js",
     "icon": "icon.png",
@@ -26,7 +28,8 @@
         "vscode:prepublish": "npm run compile",
         "compile": "tsc -p ./ && npm run cp",
         "cp": "copyup src/commands/help/* out",
-        "watch": "tsc -watch -p ./"
+        "watch": "tsc -watch -p ./",
+        "build:grammar": "node syntaxes/src/supercollider.grammar.js && node syntaxes/src/scdoc.grammar.js"
     },
     "contributes": {
         "configuration": [
@@ -37,6 +40,12 @@
                     "supercollider.sclang.cmd": {
                         "type": "string",
                         "description": "Specifies the correct sclang command for your SuperCollider installation."
+                    },
+                    "supercollider.mcp.evaluateTimeout": {
+                        "type": "number",
+                        "default": 15000,
+                        "minimum": 1000,
+                        "description": "Milliseconds an MCP `evaluate` call waits for sclang before returning a timeout error. The evaluated code is not cancelled and may keep running. Prevents an MCP client from hanging indefinitely on wedged sclang."
                     },
                     "supercollider.sclang.args": {
                         "type": "Array<string>",
@@ -130,6 +139,22 @@
                         "type": "boolean",
                         "default": false,
                         "description": "EXPERIMENTAL: Automatically start the MCP (Model Context Protocol) server when the extension activates, allowing Claude and other MCP clients to evaluate SuperCollider code and control the audio server."
+                    },
+                    "supercollider.timeline.enabled": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Record code evaluations in the Timeline view. Only evaluations you run in the editor are recorded; evaluations made by an agent through MCP are not."
+                    },
+                    "supercollider.timeline.maxRecords": {
+                        "type": "number",
+                        "default": 500,
+                        "minimum": 0,
+                        "description": "How many evaluation records to keep per workspace. Oldest are dropped first."
+                    },
+                    "supercollider.timeline.persist": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Keep the evaluation history across window reloads. When off, history lasts only for the session."
                     }
                 }
             }
@@ -139,23 +164,23 @@
                 "command": "supercollider.evaluateRegion",
                 "key": "ctrl+return",
                 "mac": "cmd+enter",
-                "when": "editorLangId == 'supercollider'"
+                "when": "editorLangId =~ /^(supercollider|scdoc)$/"
             },
             {
                 "command": "supercollider.evaluateSelection",
                 "key": "shift+enter",
-                "when": "editorHasSelection && editorLangId == 'supercollider'"
+                "when": "editorHasSelection && editorLangId =~ /^(supercollider|scdoc)$/"
             },
             {
                 "command": "supercollider.evaluateLine",
                 "key": "shift+enter",
-                "when": "!editorHasSelection && editorLangId == 'supercollider'"
+                "when": "!editorHasSelection && editorLangId =~ /^(supercollider|scdoc)$/"
             },
             {
                 "command": "supercollider.evaluateRegionByName",
                 "key": "shift+ctrl+enter",
                 "mac": "shift+cmd+enter",
-                "when": "editorLangId == 'supercollider'"
+                "when": "editorLangId =~ /^(supercollider|scdoc)$/"
             },
             {
                 "command": "supercollider.evaluateSelection",
@@ -308,6 +333,41 @@
                 "command": "supercollider.endLiveShareCoopSession",
                 "title": "End the current coop LiveShare session.",
                 "enablement": "supercollider.endLiveShareCoopSession.enabled"
+            },
+            {
+                "command": "supercollider.timeline.revealEvaluation",
+                "title": "Show Evaluated Code",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.copySource",
+                "title": "Copy Evaluated Code",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.reEvaluate",
+                "title": "Evaluate Again",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.clear",
+                "title": "Clear Evaluation History",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.cmdPeriod",
+                "title": "Stop All (Cmd-.) and Mark Timeline",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.openSnapshot",
+                "title": "Show Evaluated Code (Snapshot)",
+                "category": "SuperCollider"
+            },
+            {
+                "command": "supercollider.timeline.diffWithCurrent",
+                "title": "Compare Evaluated Code With Current",
+                "category": "SuperCollider"
             }
         ],
         "languages": [
@@ -320,10 +380,20 @@
                 ],
                 "extensions": [
                     ".sc",
-                    ".scd",
-                    ".schelp"
+                    ".scd"
                 ],
                 "configuration": "./language-configuration.json"
+            },
+            {
+                "id": "scdoc",
+                "aliases": [
+                    "SCDoc",
+                    "SuperCollider Help"
+                ],
+                "extensions": [
+                    ".schelp"
+                ],
+                "configuration": "./scdoc-language-configuration.json"
             },
             {
                 "id": "supercollider-log",
@@ -339,7 +409,26 @@
             {
                 "language": "supercollider",
                 "scopeName": "source.supercollider",
-                "path": "./syntaxes/supercollider.tmLanguage.json"
+                "path": "./syntaxes/supercollider.tmLanguage.json",
+                "tokenTypes": {
+                    "constant.character.supercollider": "string",
+                    "invalid.illegal.character.supercollider": "string",
+                    "constant.other.symbol.quoted.supercollider": "string"
+                }
+            },
+            {
+                "language": "scdoc",
+                "scopeName": "text.scdoc",
+                "path": "./syntaxes/scdoc.tmLanguage.json",
+                "embeddedLanguages": {
+                    "meta.embedded.block.supercollider": "supercollider",
+                    "meta.embedded.inline.supercollider": "supercollider"
+                },
+                "tokenTypes": {
+                    "constant.character.supercollider": "string",
+                    "invalid.illegal.character.supercollider": "string",
+                    "constant.other.symbol.quoted.supercollider": "string"
+                }
             },
             {
                 "language": "supercollider-log",
@@ -398,6 +487,57 @@
                     "command": "supercollider.controls.triggerAction",
                     "when": "view == supercolliderControls && (viewItem == action-enabled)",
                     "group": "inline"
+                }
+            ],
+            "timeline/item/context": [
+                {
+                    "command": "supercollider.timeline.reEvaluate",
+                    "when": "timelineItem =~ /^supercolliderEval/ && !listMultiSelection",
+                    "group": "1_actions@1"
+                },
+                {
+                    "command": "supercollider.timeline.openSnapshot",
+                    "when": "timelineItem =~ /^supercolliderEval/ && !listMultiSelection",
+                    "group": "1_actions@2"
+                },
+                {
+                    "command": "supercollider.timeline.diffWithCurrent",
+                    "when": "timelineItem =~ /^supercolliderEval/ && !listMultiSelection",
+                    "group": "1_actions@3"
+                },
+                {
+                    "command": "supercollider.timeline.copySource",
+                    "when": "timelineItem =~ /^supercolliderEval/ && !listMultiSelection",
+                    "group": "5_copy@1"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "supercollider.timeline.revealEvaluation",
+                    "when": "false"
+                },
+                {
+                    "command": "supercollider.timeline.copySource",
+                    "when": "false"
+                },
+                {
+                    "command": "supercollider.timeline.reEvaluate",
+                    "when": "false"
+                },
+                {
+                    "command": "supercollider.timeline.openSnapshot",
+                    "when": "false"
+                },
+                {
+                    "command": "supercollider.timeline.diffWithCurrent",
+                    "when": "false"
+                }
+            ],
+            "timeline/title": [
+                {
+                    "command": "supercollider.timeline.clear",
+                    "when": "timelineForWorkspace",
+                    "group": "navigation@99"
                 }
             ]
         }

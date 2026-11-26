@@ -1,0 +1,29 @@
+{
+    // SCDoc has no comment syntax. Inside code:: blocks the SuperCollider
+    // configuration applies instead (comments, brackets, auto-closing), since
+    // the grammar marks them as embedded SuperCollider.
+
+    // Prose is full of unpaired brackets ("a) first", ":-)"), so none are
+    // matched or coloured outside code.
+    "brackets": [],
+    "autoClosingPairs": [
+        ["(", ")"],
+        ["[", "]"],
+        ["{", "}"],
+        { "open": "\"", "close": "\"", "notIn": ["string"] }
+    ],
+    "autoCloseBefore": ";:.,=}])> \n\t",
+    "surroundingPairs": [
+        ["(", ")"],
+        ["[", "]"],
+        ["{", "}"],
+        ["\"", "\""]
+    ],
+    "onEnterRules": [
+        {
+            // continue a list:: / table:: item
+            "beforeText": "^\\s*##\\s+\\S",
+            "action": { "indent": "none", "appendText": "## " }
+        }
+    ]
+}
