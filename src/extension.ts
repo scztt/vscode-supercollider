@@ -13,6 +13,7 @@ import { getSclangPath } from './util/sclang';
 import { ServerStatusBar } from './ServerStatusBar';
 import { ControlPanel } from './ControlPanel';
 import { SclangInfoWebviewProvider } from './SclangInfoPanel';
+import { CoopViewProvider } from './CoopPanel';
 import { SuperColliderFormatter } from './providers/FormattingProvider';
 import { IndentFoldingProvider } from './providers/IndentFoldingProvider';
 import { startMcpServer, getMcpServer } from './mcp/server';
@@ -77,6 +78,13 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider(SclangInfoWebviewProvider.viewType, sclangInfoPanel)
     );
+    // Retained while hidden: its webview holds co-op audio connections.
+    const coopPanel = new CoopViewProvider();
+    context.subscriptions.push(
+        vscode.window.registerWebviewViewProvider(CoopViewProvider.viewType, coopPanel, {
+            webviewOptions: { retainContextWhenHidden: true },
+        })
+    );
 
     vscode.languages.registerDocumentDropEditProvider({ language: 'supercollider' }, {
         provideDocumentDropEdits: (document: TextDocument, position: Position, dataTransfer: DataTransfer, token: CancellationToken) => {
@@ -124,6 +132,8 @@ export async function activate(context: vscode.ExtensionContext) {
             timeline.observeSclangState(supercolliderContext);
 
             await supercolliderContext.activate(outputChannel, context.globalState, getInstanceId(context));
+
+            coopPanel.setContext(supercolliderContext);
             await supercolliderContext.startClient();
 
             sclangInfoPanel.setContext(supercolliderContext);

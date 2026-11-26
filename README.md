@@ -101,6 +101,17 @@ Then:
 - When you start hosting a LiveShare session, you will be asked to enable Co-op mode. Choosing "No" here will start a regular non-Co-op session, where guests cannot execute code.
 though they will not e.g. hear sound.
 
+Co-op can also run over [P2P Live Share](https://github.com/kermanx/p2p-live-share), an open-source alternative that needs no account: set `supercollider.liveShareCoopProvider` to `p2p`. Every participant must use the same provider. Guests need neither sclang nor SuperCollider installed: evaluation, server commands and language features all go through the host. This needs a P2P Live Share version with an extension API (EXPERIMENTAL, not released yet).
+
+#### Co-op audio (EXPERIMENTAL, macOS host)
+
+The **Co-op** section of the SuperCollider sidebar turns co-op on and off, and streams the host's server to guests:
+
+- **Host:** *Stream audio from scsynth* captures every channel the default server sends to its output device (up to the server's `numOutputBusChannels`), with a Core Audio process tap. It is sent as lossless 16-bit PCM; choose which **Channels** to send, live. *Mute* silences the stream without stopping it. The host needs macOS 14.2 or later, and VS Code needs the *System Audio Recording Only* permission (System Settings → Privacy & Security → Screen & System Audio Recording); without it the stream is silent.
+- **Guest:** *Listen to the host*, then choose what to **Play** (a stereo mix, one channel pair, or every channel to a multichannel output device) and a **Buffer** size. *Mute* keeps the connection.
+
+Audio goes peer to peer over WebRTC, using the same STUN servers as P2P Live Share and needing no other setup; the host sends to each guest directly, so its upload grows with the number of listeners (lossless stereo is about 1.5 Mbps per listener). The Co-op view must have been opened for audio to stream or play. To stream more channels than your interface has, send the server to a virtual device with enough outputs (e.g. BlackHole 16ch).
+
 
 ### MCP Server
 

@@ -20,7 +20,8 @@
         "onLanguage:supercollider",
         "onLanguage:scdoc",
         "workspaceContains:**/{*.sc,*.scd}",
-        "onView:timeline"
+        "onView:timeline",
+        "onView:supercolliderCoop"
     ],
     "main": "./out/extension.js",
     "icon": "icon.png",
@@ -472,6 +473,13 @@
                     "icon": "$(terminal)",
                     "contextualTitle": "sclang Process Info",
                     "visibility": "collapsed"
+                },
+                {
+                    "id": "supercolliderCoop",
+                    "type": "webview",
+                    "name": "Co-op",
+                    "icon": "$(live-share)",
+                    "contextualTitle": "SuperCollider Co-op"
                 }
             ]
         },
