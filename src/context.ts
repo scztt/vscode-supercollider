@@ -444,6 +444,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             case 'guestMute': this.coopAudioGuest?.setMuted(!!value); break;
             case 'output': this.coopAudioGuest?.setOutput(String(value)); break;
             case 'buffer': this.coopAudioGuest?.setBuffer(Number(value)); break;
+            case 'volume': this.coopAudioGuest?.setVolume(Number(value)); break;
         }
     }
 

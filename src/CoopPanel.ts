@@ -173,6 +173,9 @@ function getHtml(): string {
         .details:empty { display: none; }
         .details dt { opacity: 0.75; }
         .details dd { margin: 0; overflow-wrap: anywhere; }
+        .slider { display: flex; align-items: center; gap: 6px; min-width: 0; }
+        .slider input { flex: 1; min-width: 0; margin: 0; accent-color: var(--vscode-focusBorder); }
+        .slider span { min-width: 3.6em; text-align: right; font-size: 11px; color: var(--vscode-descriptionForeground); }
         .warning { color: var(--vscode-editorWarning-foreground); }
         .error { color: var(--vscode-errorForeground); }
         a { color: var(--vscode-textLink-foreground); }
@@ -208,8 +211,9 @@ function getHtml(): string {
                 <option value="250">0.25 s</option>
                 <option value="500">0.5 s (steadiest)</option>
             </select></div>
+            <div class="field"><label for="volume">Volume</label><span class="slider"><input type="range" id="volume" min="0" max="100" step="1"><span id="volumeValue"></span></span></div>
             <label class="row indent"><input type="checkbox" id="guestMute"><span>Mute</span></label>
-            <canvas class="meter" id="meter" hidden title="Level of each channel as received, before your mute"></canvas>
+            <canvas class="meter" id="meter" hidden title="Level of each channel as received, before your volume and mute"></canvas>
             <dl class="details" id="guestDetails"></dl>
         </div>
         <div class="note error" id="guestError"></div>
@@ -430,6 +434,10 @@ function getHtml(): string {
             }
         }
 
+        // Volume only turns down: 0 dB at the top, -48 dB near the bottom, off at 0.
+        const volumeGain = (v) => v <= 0 ? 0 : Math.pow(10, (v - 100) * 0.48 / 20);
+        const showVolume = (v) => { $('volumeValue').textContent = v <= 0 ? 'off' : v >= 100 ? '0 dB' : '−' + Math.round((100 - v) * 0.48) + ' dB'; };
+
         function render(s) {
             lastState = s;
             const inSession = s.available && s.role;
@@ -481,6 +489,8 @@ function getHtml(): string {
                 if (n > 2 && deviceChannels >= n) outputs.push(['all', 'All ' + n + ' channels, one per output']);
                 setOptions($('output'), outputs, guest.output);
                 $('buffer').value = String(guest.bufferMs);
+                if (document.activeElement !== $('volume')) $('volume').value = String(guest.volume);
+                showVolume(+$('volume').value);
                 $('guestMute').checked = guest.muted;
                 $('guestMute').disabled = !guest.listening;
                 $('guestError').textContent = guest.error || '';
@@ -517,6 +527,13 @@ function getHtml(): string {
         $('output').addEventListener('change', action('output', selected));
         $('buffer').addEventListener('change', action('buffer', selected));
         $('guestMute').addEventListener('change', action('guestMute', checked));
+        // Volume applies while dragging; the extension keeps the value on release.
+        $('volume').addEventListener('input', (event) => {
+            guestConfig.volume = +event.target.value;
+            showVolume(guestConfig.volume);
+            applyGuestConfig();
+        });
+        $('volume').addEventListener('change', action('volume', (t) => +t.value));
         // Start audio inside the click, which is what lets the page play sound.
         $('listen').addEventListener('change', (event) => {
             if (event.target.checked) {
@@ -793,7 +810,7 @@ function getHtml(): string {
         let guestWorklet = null;
         let guestNode = null;
         let guestGain = null;
-        let guestConfig = { output: 'mix', bufferMs: 250, muted: false };
+        let guestConfig = { output: 'mix', bufferMs: 250, muted: false, volume: 100 };
         let deviceChannels = 2;
 
         function guestContext(sampleRate) {
@@ -834,13 +851,13 @@ function getHtml(): string {
             const channels = guest && guest.format ? guest.format.channels : 2;
             const all = guestConfig.output === 'all' && channels > 2 && deviceChannels >= channels;
             guestCtx.destination.channelCount = all ? channels : 2;
-            guestGain.gain.value = guestConfig.muted ? 0 : 1;
+            guestGain.gain.setTargetAtTime(guestConfig.muted ? 0 : volumeGain(guestConfig.volume), guestCtx.currentTime, 0.015);
             guestNode.port.postMessage({ type: 'config', output: all ? 'all' : guestConfig.output === 'all' ? 'mix' : guestConfig.output, bufferMs: guestConfig.bufferMs });
         }
 
-        async function guestOffer({ id, iceServers, output, bufferMs, muted }) {
+        async function guestOffer({ id, iceServers, output, bufferMs, muted, volume }) {
             guestClose();
-            guestConfig = { output, bufferMs, muted };
+            guestConfig = { output, bufferMs, muted, volume };
             if (!guestCtx) guestContext(48000);
             await guestPlayer();
             const pc = new RTCPeerConnection({ iceServers });
@@ -1071,7 +1088,7 @@ function getHtml(): string {
             'host.stop': hostStop,
             'guest.answer': (m) => guestAnswer(m).catch((e) => send({ type: 'guest.connection', state: 'failed: ' + e.message })),
             'guest.config': (m) => {
-                guestConfig = { output: m.output, bufferMs: m.bufferMs, muted: m.muted };
+                guestConfig = { output: m.output, bufferMs: m.bufferMs, muted: m.muted, volume: m.volume };
                 applyGuestConfig();
                 drawMeter(performance.now());
             },

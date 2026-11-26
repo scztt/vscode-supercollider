@@ -72,6 +72,8 @@ export interface CoopAudioGuestState {
     /** 'mix' (stereo), 'all' (one output per channel), or 'first:count'. */
     output: string;
     bufferMs: number;
+    /** 0 (off) to 100 (as streamed); only ever turns the stream down. */
+    volume: number;
     connection?: string;
     error?: string;
 }
@@ -463,7 +465,7 @@ export class CoopAudioHost implements vscode.Disposable {
 
 /** Guest: listens to the host's stream. */
 export class CoopAudioGuest implements vscode.Disposable {
-    private _state: CoopAudioGuestState = { hostStreaming: false, listening: false, muted: false, output: 'mix', bufferMs: 250 };
+    private _state: CoopAudioGuestState = { hostStreaming: false, listening: false, muted: false, output: 'mix', bufferMs: 250, volume: 100 };
     private readonly _subscriptions: vscode.Disposable[] = [];
     private _connectionId: string | null = null;
 
@@ -496,7 +498,8 @@ export class CoopAudioGuest implements vscode.Disposable {
     }
 
     private _config() {
-        return { type: 'guest.config', output: this._state.output, bufferMs: this._state.bufferMs, muted: this._state.muted };
+        const { output, bufferMs, muted, volume } = this._state;
+        return { type: 'guest.config', output, bufferMs, muted, volume };
     }
 
     async setListening(on: boolean) {
@@ -541,6 +544,13 @@ export class CoopAudioGuest implements vscode.Disposable {
     setOutput(output: string) {
         this._update({ output });
         this._webview()?.post(this._config());
+    }
+
+    setVolume(volume: number) {
+        if (volume >= 0 && volume <= 100) {
+            this._update({ volume });
+            this._webview()?.post(this._config());
+        }
     }
 
     setBuffer(bufferMs: number) {
