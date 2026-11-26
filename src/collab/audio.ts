@@ -5,12 +5,12 @@ import * as vscode from 'vscode';
 import { CollabService } from './types';
 
 // Co-op audio: the host captures every channel scsynth sends to its output
-// device and streams it to guests over WebRTC data channels, as 16-bit PCM.
-// Connection setup (one offer/answer per guest) runs over the co-op
-// service; the connections and playback live in the Co-op view's
+// device and streams it to guests over WebRTC data channels, as 16-bit PCM or
+// Opus. Connection setup (one offer/answer per guest) runs over the co-op
+// service; the connections, encoding and playback live in the Co-op view's
 // webview, so it must be open (it is retained while hidden).
 
-/** Streams are always 48 kHz; the helper resamples. */
+/** Streams are always 48 kHz, which Opus requires; the helper resamples. */
 export const sampleRate = 48000;
 
 export interface CoopQuality {
@@ -22,6 +22,10 @@ export interface CoopQuality {
 
 export const qualities: CoopQuality[] = [
     { id: 'pcm16', label: 'Lossless, PCM 16-bit' },
+    { id: 'opus510', label: 'Opus 510 kbps/pair', bitrate: 510000 },
+    { id: 'opus256', label: 'Opus 256 kbps/pair', bitrate: 256000 },
+    { id: 'opus128', label: 'Opus 128 kbps/pair', bitrate: 128000 },
+    { id: 'opus64', label: 'Opus 64 kbps/pair', bitrate: 64000 },
 ];
 
 /** Bandwidth for one listener, in kbit/s. */
@@ -353,6 +357,16 @@ export class CoopAudioHost implements vscode.Disposable {
     /** The webview reports a problem with the stream. */
     reportError(message: string) {
         this._update({ error: message });
+    }
+
+    /** The webview had to change the stream's quality (its Opus encoder failed). */
+    qualityFellBack(quality: string, error: string) {
+        const format = this._state.format;
+        if (!this._state.streaming || !format) {
+            return;
+        }
+        this._update({ quality, error, format: { ...format, quality, kbps: streamKbps(quality, format.channels) } });
+        this._announce();
     }
 
     private _ready(info: TapInfo) {

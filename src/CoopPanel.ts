@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { CoopWebview, qualities } from './collab/audio';
 import { SuperColliderContext } from './context';
@@ -5,8 +7,8 @@ import { SuperColliderContext } from './context';
 /**
  * The Co-op section of the SuperCollider sidebar: co-op on/off for the current
  * Live Share / P2P Live Share session, and audio streaming (host) or listening
- * (guest). Its webview also runs the WebRTC connections and playback, so it
- * renders once and is updated by messages; it is retained
+ * (guest). Its webview also runs the WebRTC connections, Opus encoding and
+ * playback, so it renders once and is updated by messages; it is retained
  * while hidden so audio keeps playing.
  */
 export class CoopViewProvider implements vscode.WebviewViewProvider, CoopWebview {
@@ -97,6 +99,9 @@ export class CoopViewProvider implements vscode.WebviewViewProvider, CoopWebview
             case 'host.error':
                 context?.coopAudioHost?.reportError(message.message);
                 break;
+            case 'host.quality':
+                context?.coopAudioHost?.qualityFellBack(message.quality, message.error);
+                break;
             case 'guest.connection':
                 context?.coopAudioGuest?.setConnection(message.state);
                 break;
@@ -105,6 +110,21 @@ export class CoopViewProvider implements vscode.WebviewViewProvider, CoopWebview
                 break;
         }
     }
+}
+
+// libopus as WebAssembly (opus-decoder, MIT). Guests decode with it rather
+// than WebCodecs: VS Code's Electron disables WebCodecs audio decoders
+// ("Audio codec disabled by product policy"). Its WebAssembly is embedded as
+// text with raw NUL characters, which an HTML parser would replace, so the
+// page carries it base64-encoded and loads it from a Blob.
+let opusDecoderBase64: string | undefined;
+function opusDecoderScript(): string {
+    if (opusDecoderBase64 === undefined) {
+        const file = path.join(__dirname, '..', 'node_modules', 'opus-decoder', 'dist', 'opus-decoder.min.js');
+        const source = fs.readFileSync(file, 'utf8').replace(/\/\/# sourceMappingURL=.*$/m, '');
+        opusDecoderBase64 = Buffer.from(source, 'utf8').toString('base64');
+    }
+    return opusDecoderBase64;
 }
 
 function getHtml(): string {
@@ -195,7 +215,7 @@ function getHtml(): string {
 
     <script type="text/plain" id="worklet">
         // Plays the stream: a ring of every channel, indexed by stream position,
-        // so packets land exactly where they belong.
+        // so packets (and each Opus pair's decoder) land exactly where they belong.
         class Player extends AudioWorkletProcessor {
             constructor() {
                 super();
@@ -342,6 +362,7 @@ function getHtml(): string {
         registerProcessor('sc-coop-player', Player);
     </script>
 
+    <script type="text/plain" id="opusDecoder">${opusDecoderScript()}</script>
     <script>
         const vscode = acquireVsCodeApi();
         const $ = (id) => document.getElementById(id);
@@ -536,6 +557,7 @@ function getHtml(): string {
                 epoch: (Math.random() * 4294967296) >>> 0,
                 position: 0,
                 config: null,
+                opus: null,
                 pcm: null,
                 peers: new Map(),
                 stats: setInterval(hostStats, 1000),
@@ -546,8 +568,88 @@ function getHtml(): string {
             if (!host) throw new Error('Not streaming.');
             const old = host.config;
             host.config = config;
-            if (!old || old.first !== config.first || old.count !== config.count) host.pcm = null;
-            return { quality: 'pcm16' };
+            if (old && old.quality === config.quality && old.first === config.first && old.count === config.count
+                && old.bitrate === config.bitrate && (host.opus || config.quality === 'pcm16')) {
+                return { quality: config.quality };   // Only the mute changed.
+            }
+            closeOpus();
+            host.pcm = null;
+            if (config.quality === 'pcm16') return { quality: 'pcm16' };
+            try {
+                const opus = await makeOpus(config.count, config.bitrate);
+                if (!host || host.config !== config) {
+                    opus.encoders.forEach((e) => e.close());
+                    return { quality: config.quality };
+                }
+                host.opus = opus;
+                return { quality: config.quality };
+            } catch (error) {
+                config.quality = 'pcm16';
+                return { quality: 'pcm16', error: 'Opus is not available here (' + error.message + '); streaming lossless instead.' };
+            }
+        }
+
+        // One encoder per channel pair (WebCodecs Opus is mono or stereo), all
+        // fed the same frames, so their packets line up one to one.
+        async function makeOpus(count, bitrate) {
+            if (typeof AudioEncoder === 'undefined') throw new Error('no WebCodecs');
+            const opus = { widths: [], queues: [], encoders: [] };
+            for (let c = 0; c < count; c += 2) opus.widths.push(Math.min(2, count - c));
+            for (let k = 0; k < opus.widths.length; k++) {
+                const width = opus.widths[k];
+                const config = {
+                    codec: 'opus', sampleRate: host.sampleRate, numberOfChannels: width,
+                    bitrate: width === 2 ? bitrate : Math.min(bitrate / 2, 256000),
+                    opus: { application: 'audio', signal: 'music', complexity: 10, frameDuration: 20000 },
+                };
+                const support = await AudioEncoder.isConfigSupported(config);
+                if (!support.supported) throw new Error('no ' + width + '-channel Opus encoder');
+                const encoder = new AudioEncoder({
+                    output: (chunk) => encoded(opus, k, chunk),
+                    error: (error) => opusFailed(opus, error.message),
+                });
+                encoder.configure(config);
+                opus.encoders.push(encoder);
+                opus.queues.push([]);
+            }
+            return opus;
+        }
+
+        function opusFailed(opus, message) {
+            if (!host || host.opus !== opus) return;
+            closeOpus();
+            host.config.quality = 'pcm16';
+            send({ type: 'host.quality', quality: 'pcm16', error: 'Opus encoding failed (' + message + '); streaming lossless instead.' });
+        }
+
+        function closeOpus() {
+            if (host && host.opus) {
+                host.opus.encoders.forEach((e) => { try { e.close(); } catch (_) {} });
+                host.opus = null;
+            }
+        }
+
+        function encoded(opus, k, chunk) {
+            if (!host || host.opus !== opus) return;
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            opus.queues[k].push({ timestamp: chunk.timestamp, duration: chunk.duration, data });
+            while (opus.queues.every((q) => q.length)) {
+                const parts = opus.queues.map((q) => q.shift());
+                const pos = Math.round(parts[0].timestamp * host.sampleRate / 1e6);
+                const frames = Math.round((parts[0].duration || 20000) * host.sampleRate / 1e6);
+                const size = parts.reduce((sum, p) => sum + 2 + p.data.length, HEADER);
+                const buffer = new ArrayBuffer(size);
+                const view = header(buffer, 1, host.config.count, parts.length, pos, frames);
+                const bytes = new Uint8Array(buffer);
+                let offset = HEADER;
+                for (const part of parts) {
+                    view.setUint16(offset, part.data.length, true);
+                    bytes.set(part.data, offset + 2);
+                    offset += 2 + part.data.length;
+                }
+                broadcast(buffer);
+            }
         }
 
         function hostPcm({ data, channels }) {
@@ -558,6 +660,26 @@ function getHtml(): string {
             const { first, count, muted } = host.config;
             const pos = host.position;
             host.position += frames;
+
+            if (host.opus) {
+                let base = first;
+                host.opus.widths.forEach((width, k) => {
+                    const planes = new Float32Array(frames * width);
+                    if (!muted) {
+                        for (let c = 0; c < width; c++) {
+                            for (let f = 0; f < frames; f++) planes[c * frames + f] = all[f * channels + base + c] / 32768;
+                        }
+                    }
+                    const audio = new AudioData({
+                        format: 'f32-planar', sampleRate: host.sampleRate, numberOfFrames: frames,
+                        numberOfChannels: width, timestamp: Math.round(pos * 1e6 / host.sampleRate), data: planes,
+                    });
+                    host.opus.encoders[k].encode(audio);
+                    audio.close();
+                    base += width;
+                });
+                return;
+            }
 
             // 16-bit PCM, in packets of up to 20 ms (smaller for many channels).
             const packetFrames = Math.min(960, Math.floor(24000 / count));
@@ -644,6 +766,7 @@ function getHtml(): string {
             if (!host) return;
             clearInterval(host.stats);
             host.peers.forEach((peer) => peer.pc.close());
+            closeOpus();
             host = null;
             reportListeners();
         }
@@ -705,7 +828,7 @@ function getHtml(): string {
             if (!guestCtx) guestContext(48000);
             await guestPlayer();
             const pc = new RTCPeerConnection({ iceServers });
-            guest = { id, pc, dc: dataChannel(pc), formatKey: null, format: null, received: 0 };
+            guest = { id, pc, dc: dataChannel(pc), formatKey: null, format: null, decoders: [], received: 0 };
             guest.dc.onmessage = (event) => guestPacket(event.data);
             guest.stats = setInterval(() => { if (guest) { guest.kbps = guest.received * 8 / 1000; guest.received = 0; } }, 1000);
             pc.onconnectionstatechange = () => send({ type: 'guest.connection', state: pc.connectionState });
@@ -734,14 +857,64 @@ function getHtml(): string {
                 const data = new Float32Array(samples.length);
                 for (let i = 0; i < samples.length; i++) data[i] = samples[i] / 32768;
                 guestNode.port.postMessage({ type: 'data', pos, frames, first: 0, width: channels, data }, [data.buffer]);
+                return;
             }
+            // Every pair's decoder writes at the packet's position, so pairs stay aligned.
+            let offset = HEADER;
+            for (let k = 0; k < streams; k++) {
+                const length = view.getUint16(offset, true);
+                const part = new Uint8Array(buffer, offset + 2, length);
+                offset += 2 + length;
+                const entry = guest.decoders[k];
+                if (!entry || !entry.ready) continue;
+                const { channelData, samplesDecoded } = entry.decoder.decodeFrame(part);
+                if (!samplesDecoded) continue;
+                const data = new Float32Array(samplesDecoded * entry.width);
+                for (let c = 0; c < entry.width; c++) {
+                    const plane = channelData[c] || channelData[0];
+                    for (let f = 0; f < samplesDecoded; f++) data[f * entry.width + c] = plane[f];
+                }
+                guestNode.port.postMessage({ type: 'data', pos, frames: samplesDecoded, first: entry.first, width: entry.width, data }, [data.buffer]);
+            }
+        }
+
+        let opusLibrary = null;
+        function loadOpus() {
+            if (!opusLibrary) {
+                opusLibrary = new Promise((resolve, reject) => {
+                    const bytes = Uint8Array.from(atob($('opusDecoder').textContent.trim()), (c) => c.charCodeAt(0));
+                    const script = document.createElement('script');
+                    script.src = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript;charset=utf-8' }));
+                    script.onload = () => resolve(window['opus-decoder']);
+                    script.onerror = () => reject(new Error('could not load it'));
+                    document.head.appendChild(script);
+                });
+            }
+            return opusLibrary;
+        }
+
+        function freeDecoders() {
+            guest.decoders.forEach((entry) => { try { entry.decoder.free(); } catch (_) {} });
+            guest.decoders = [];
         }
 
         function guestFormat(key, codec, channels, streams, sampleRate, epoch) {
             guest.formatKey = key;
+            freeDecoders();
             guest.format = { codec, channels, sampleRate };
             guestNode.port.postMessage({ type: 'format', channels, epoch });
             applyGuestConfig();
+            if (codec !== 1) return;
+            const failed = (error) => send({ type: 'guest.error', message: 'Opus decoder: ' + error.message });
+            loadOpus().then(({ OpusDecoder }) => {
+                if (!guest || guest.formatKey !== key) return;
+                for (let k = 0; k < streams; k++) {
+                    const first = 2 * k, width = Math.min(2, channels - first);
+                    const entry = { first, width, ready: false, decoder: new OpusDecoder({ channels: width, sampleRate }) };
+                    entry.decoder.ready.then(() => { entry.ready = true; }, failed);
+                    guest.decoders.push(entry);
+                }
+            }).catch(failed);
         }
 
         function guestStatus(status) {
@@ -753,6 +926,7 @@ function getHtml(): string {
         function guestClose() {
             if (guest) {
                 clearInterval(guest.stats);
+                freeDecoders();
                 guest.pc.close();
                 guest = null;
             }

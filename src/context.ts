@@ -24,7 +24,7 @@ import {
     UDPMessageWriter
 } from './util/readerWriter';
 import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
-import { CollabProvider, CollabRole, CollabSession, createCollabProvider, providerSetting } from './collab';
+import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting } from './collab';
 import { CoopAudioGuest, CoopAudioHost, CoopState, CoopWebview, ScsynthInfo } from './collab/audio';
 
 const lspAddress = '127.0.0.1';
@@ -669,6 +669,8 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         let collab: CollabProvider | null = null;
         let collabSubscription: vscode.Disposable | null = null;
         let collabGeneration = 0;
+        // Why `collab` is null, for the Co-op view: set when connecting fails.
+        let collabUnavailable = '';
         let sessionRole: CollabRole | null = null;
         let currentLiveShareSession: string | null = null;
         let currentCoopSession: string | null = null;
@@ -756,7 +758,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             return {
                 providerName: collab?.displayName ?? (kind === 'p2p' ? 'P2P Live Share' : 'Live Share'),
                 available: collab !== null,
-                unavailableMessage: unavailableProviderMessage(kind),
+                unavailableMessage: collabUnavailable,
                 settingEnabled: enabled,
                 role: session?.role ?? null,
                 sessionId: session?.id ?? null,
@@ -833,6 +835,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             collabSubscription = null;
             collab?.dispose();
             collab = null;
+            collabUnavailable = '';
             sessionRole = null;
             currentLiveShareSession = null;
             updateLiveshareSession();   
@@ -844,10 +847,20 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 if (generation !== collabGeneration) {
                     return;
                 }
-                collab = provider;
+                const reason = error instanceof Error ? error.message : String(error);
+                console.warn('Co-op is unavailable:', error);
+                collabUnavailable = reason;
                 this._coopChangedEmitter.fire();
-                if (!provider && workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false)) {
-                    outputChannel.appendLine(`*** Co-op is unavailable: ${unavailableProviderMessage(configuredProviderKind())} ***`);
+                // Only tell someone who asked for co-op; the Co-op view always shows it.
+                if (workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false)) {
+                    outputChannel.appendLine(`*** Co-op is unavailable: ${reason} ***`);
+                    const openSettings = 'Open Settings';
+                    vscode.window.showWarningMessage(`SuperCollider co-op is unavailable: ${reason}`, openSettings)
+                        .then((choice) => {
+                            if (choice === openSettings) {
+                                vscode.commands.executeCommand('workbench.action.openSettings', providerSetting);
+                            }
+                        });
                 }
                 return;
             }
