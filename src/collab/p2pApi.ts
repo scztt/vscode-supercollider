@@ -17,7 +17,9 @@ export interface Session {
 
   readonly id: string
   readonly hostId: string
-
+  /** This participant, as the others see it. (Missing before the API added it.) */
+  readonly self?: Participant
+  /** Everyone else in the session. */
   readonly peers: readonly Participant[]
   readonly onDidChangePeers: Event<readonly Participant[]>
 

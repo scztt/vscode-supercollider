@@ -85,8 +85,8 @@ export class P2PCollabProvider implements CollabProvider {
     }
 
     get userName(): string | undefined {
-        // The host learns a guest's name from the session, so guests need not send it.
-        return undefined;
+        // The name the others see; the host labels its own evaluations with it.
+        return this._api.session?.self?.name || undefined;
     }
 
     async getService(name: string): Promise<CollabService | null> {
