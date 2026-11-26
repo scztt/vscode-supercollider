@@ -23,8 +23,8 @@ import {
     UDPMessageReader,
     UDPMessageWriter
 } from './util/readerWriter';
-import { LiveshareGuestProxy, LiveshareHost, onLiveshareSession } from './util/liveshare';
-import { Role } from 'vsls';
+import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
+import { CollabProvider, CollabRole, CollabSession, createCollabProvider } from './collab';
 
 const lspAddress = '127.0.0.1';
 
@@ -604,14 +604,19 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         var [disposable, _] = evaluateSelectionFeature.registerLanguageProvider();
         this.subscriptions.push(disposable);
 
-        let liveshareSessionRole = Role.None;
-        let currentLiveShareSession: string | null;
-        let currentCoopSession: string | null;
+        // Co-op: guests of a Live Share session evaluate on the host's sclang.
+        let collab: CollabProvider | null = null;
+        let collabSubscription: vscode.Disposable | null = null;
+        let collabGeneration = 0;
+        let sessionRole: CollabRole | null = null;
+        let currentLiveShareSession: string | null = null;
+        let currentCoopSession: string | null = null;
         this.commandDelegate = this;
 
         const updateLiveshareSession = () => {
             const enabled = workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false);
-            const hasActiveLiveShareSession = liveshareSessionRole !== Role.None;
+            const provider = collab;
+            const hasActiveLiveShareSession = provider !== null && sessionRole !== null;
 
             // End coop
             if (!enabled || !hasActiveLiveShareSession || currentCoopSession === null || currentCoopSession !== currentLiveShareSession) {
@@ -624,28 +629,25 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
 
                 evaluateSelectionFeature.evaluationDelegate = this;
                 this.commandDelegate = this;
-            } else if (liveshareSessionRole === Role.Host) {
+            } else if (provider && sessionRole === 'host') {
                 if (!this.liveshareHost) {
-                    this.liveshareHost = new LiveshareHost(this.onOutputMessage);
-                    this.liveshareHost.connect(this, this);
-                    this.liveshareHost.onPeersChanged((e) => {
-                        e.added.forEach((peer) => {
-                            outputChannel.appendLine(`User joined: ${peer.user.userName} (${peer.user.displayName})`,);
-                        });
-                        e.removed.forEach((peer) => {
-                            outputChannel.appendLine(`User left: ${peer.user.userName} (${peer.user.displayName})`,);
-                        });
+                    const host = this.liveshareHost = new LiveshareHost(provider, this.onOutputMessage);
+                    host.connect(this, this).catch((error) => {
+                        outputChannel.appendLine(`Error: eould not start co-op: ${error.message}`);
+                    });
+                    host.onPeersChanged((e) => {
+                        e.added.forEach((peer) => outputChannel.appendLine(`User joined: ${peer.name}`));
+                        e.removed.forEach((peer) => outputChannel.appendLine(`User left: ${peer.name}`));
                     });
 
-                    outputChannel.appendLine(`*** Hosting co-op LiveShare session, id: ${currentLiveShareSession} ***`);
-                    outputChannel.appendLine("*** Remote LiveShare users can execute code on your machine! ***");
+                    outputChannel.appendLine(`*** Hosting co-op ${provider.displayName} session, id: ${currentLiveShareSession} ***`);
+                    outputChannel.appendLine(`*** Remote ${provider.displayName} users can execute code on your machine! ***`);
                 }
                 evaluateSelectionFeature.evaluationDelegate = this.liveshareHost;
                 this.commandDelegate = this;
-            } else if (liveshareSessionRole === Role.Guest) {
+            } else if (provider && sessionRole === 'guest') {
                 if (!this.liveshareGuestProxy) {
-                    this.liveshareGuestProxy = new LiveshareGuestProxy();
-                    this.liveshareGuestProxy.connect();
+                    this.liveshareGuestProxy = new LiveshareGuestProxy(provider);
                 }
                 evaluateSelectionFeature.evaluationDelegate = this.liveshareGuestProxy;
                 this.commandDelegate = this.liveshareGuestProxy;
@@ -675,46 +677,86 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 updateLiveshareSession();
             }));
 
-        workspace.onDidChangeConfiguration((e) => {
+        const onSessionChanged = (session: CollabSession | null) => {
+            const enabled = workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false);
+            const role = session?.role ?? null;
+            const id = session?.id ?? null;
+            const provider = collab;
+
+            if (enabled && session && provider) {
+                const options = ['Yes', 'No'];
+
+                const description = role === 'host'
+                    ? `You are hosting a ${provider.displayName} session. Do you want to use co-op mode? THIS MEANS REMOTE USERS CAN EXECUTE CODE ON YOUR MACHINE.`
+                    : `You are joining a ${provider.displayName} session. Do you want to use co-op mode? This means you will be executing code on the host machine.`;
+
+                vscode.window.showQuickPick(options, {
+                    placeHolder: description,
+                    canPickMany: false,
+                    ignoreFocusOut: false
+                }).then((result) => {
+                    // The session may have ended, or the backend changed, while asking.
+                    if (collab !== provider || provider.session?.id !== id) {
+                        return;
+                    }
+                    if (result == 'Yes') {
+                        currentCoopSession = id;
+                    }
+                    sessionRole = role;
+                    currentLiveShareSession = id;
+                    updateLiveshareSession();
+                });
+            } else {
+                sessionRole = role;
+                currentLiveShareSession = id;
+                updateLiveshareSession();
+            }
+        };
+
+        // (Re)connects to the collaboration backend, ending any co-op on the old one.
+        const connectCollab = async () => {
+            const generation = ++collabGeneration;
+            collabSubscription?.dispose();
+            collabSubscription = null;
+            collab?.dispose();
+            collab = null;
+            sessionRole = null;
+            currentLiveShareSession = null;
+            updateLiveshareSession();
+
+            try {
+                const provider = await createCollabProvider();
+                if (generation !== collabGeneration) {
+                    provider?.dispose();
+                    return;
+                }
+                collab = provider;
+                if (provider) {
+                    collabSubscription = provider.onDidChangeSession(onSessionChanged);
+                    if (provider.session) {
+                        onSessionChanged(provider.session);
+                    }
+                }
+            } catch (error) {
+                console.warn('Failed to initialize co-op session handler:', error);
+            }
+        };
+
+        this.subscriptions.push(workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('supercollider.enableLiveShareCoop')) {
                 updateLiveshareSession()
             }
+        }));
+
+        this.subscriptions.push({
+            dispose: () => {
+                collabGeneration++;
+                collabSubscription?.dispose();
+                collab?.dispose();
+            }
         });
 
-        try {
-            this.subscriptions.push(
-                await onLiveshareSession((role, id) => {
-                    const enabled = workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false);
-
-                    if (enabled && role != Role.None) {
-                        const options = ['Yes', 'No'];
-
-                        const description = role === Role.Host
-                            ? 'You are hosting a LiveShare session. Do you want to use co-op mode? THIS MEANS REMOTE USERS CAN EXECUTE CODE ON YOUR MACHINE.'
-                            : 'You are joining a LiveShare session. Do you want to use co-op mode? This means you will be executing code on the host machine.';
-
-                        vscode.window.showQuickPick(options, {
-                            placeHolder: description,
-                            canPickMany: false,
-                            ignoreFocusOut: false
-                        }).then((result) => {
-                            if (result == 'Yes') {
-                                role = Role.Host;
-                                currentCoopSession = id;
-                            };
-                            liveshareSessionRole = role;
-                            currentLiveShareSession = id;
-                            updateLiveshareSession();
-                        });
-                    } else {
-                        liveshareSessionRole = role;
-                        currentLiveShareSession = id;
-                    }
-                })
-            );
-        } catch (error) {
-            console.warn('Failed to initialize LiveShare session handler:', error);
-        }
+        await connectCollab();
 
         this.activated = true;
     }

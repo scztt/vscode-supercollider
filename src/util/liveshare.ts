@@ -1,203 +1,158 @@
-import { Command, Disposable, Event, EventEmitter, OutputChannel, Uri, window } from "vscode";
-import * as vsls from 'vsls';
+import { Disposable, Event, EventEmitter, OutputChannel, Uri, window, workspace } from "vscode";
+import { CollabPeersChange, CollabProvider, CollabService } from "../collab";
 import { EvaluationDelegate, EvaluationResult, CommandDelegate, OutputMessage, EvaluatedRange } from "../context";
 import { internalCommands } from "../extension";
-import * as vscode from 'vscode';
 
-// Import the EvaluateSelectionParams interface
-interface EvaluateSelectionParams {
-    textDocument: TextDocumentIdentifier;
-    sourceCode: string;
-    guestUser?: string;
-    range?: EvaluatedRange;
-}
+// Co-op mode: guests evaluate code and run server commands on the host's
+// sclang, and see the host's post window. Runs over whichever collaboration
+// backend (CollabProvider) is configured.
 
-// Simple interface for TextDocumentIdentifier
+const serviceName = 'supercollider';
+const evaluateMethod = 'textDocument/evaluateSelection';
+const outputMethod = 'textDocument/output';
+
 interface TextDocumentIdentifier {
     uri: string;
 }
 
 export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, CommandDelegate {
-    private _connected: boolean = false;
-    private _liveshare: vsls.LiveShare | null = null;
-    private _service: vsls.SharedServiceProxy | null = null;
-    private _outputChannel: OutputChannel;
+    private readonly _outputChannel: OutputChannel;
+    private readonly _service: Promise<CollabService>;
+    private readonly _subscriptions: Disposable[] = [];
 
-    constructor() {
+    constructor(private readonly _collab: CollabProvider) {
         this._outputChannel = window.createOutputChannel("SuperCollider Coop", 'supercollider-log');
         this._outputChannel.show();
+        this._service = this.connect();
+        this._service.catch((error) => {
+            this._outputChannel.appendLine(`Could not connect to the host: ${error.message}`);
+        });
+    }
+
+    /** The co-op service, once connected to the host. */
+    get service(): Promise<CollabService> {
+        return this._service;
+    }
+
+    private async connect(): Promise<CollabService> {
+        const service = await this._collab.getService(serviceName);
+        if (!service) {
+            throw new Error(`No ${this._collab.displayName} session.`);
+        }
+        this._subscriptions.push(service.onNotify(outputMethod, (message: OutputMessage) => {
+            this._outputChannel.append(message.text);
+        }));
+        this._outputChannel.appendLine(`Connected to ${this._collab.displayName} session, id: ${this._collab.session?.id}`);
+        return service;
+    }
+
+    async doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string | null, range?: EvaluatedRange): Promise<EvaluationResult> {
+        const service = await this._service;
+        return service.request(evaluateMethod, [
+            textDocument.uri,
+            sourceCode,
+            user || this._collab.userName || 'unknown',
+            // The guest's document coordinates, so the host's server can
+            // report error positions against real lines.
+            range,
+        ]);
+    }
+
+    async doCommand(command: string, user?: string): Promise<any> {
+        const service = await this._service;
+        return service.request(command, [user]);
     }
 
     dispose() {
+        this._subscriptions.forEach((s) => s.dispose());
         this._outputChannel.dispose();
-        // this.statusBarItem.dispose();
-        this.disconnect();
-    }
-
-    async connect(): Promise<void> {
-        if (this._connected) {
-            return;
-        }
-
-        this._liveshare = await vsls.getApi();
-        if (!this._liveshare) {
-            throw new Error("LiveShare API not available");
-        }
-
-        // @TODO: Improve error handling
-        this._service = await this._liveshare.getSharedService('supercollider');
-        this._service?.onNotify('textDocument/output', (message: OutputMessage) => {
-            this._outputChannel.append(message.text);
-        });
-
-        this._outputChannel.appendLine(`Connected to LiveShare session, id: {this._liveshare.session.id}`);
-
-        this._connected = true;
-    }
-
-    async disconnect(): Promise<void> {
-        this._service = null;
-        this._connected = false;
-    }
-
-    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string, range?: EvaluatedRange): Promise<EvaluationResult> {
-        return this._service?.request(
-            'textDocument/evaluateSelection',
-            [
-                textDocument.uri,
-                sourceCode,
-                user || this._liveshare?.session.user?.userName || 'unknown',
-                // The guest's document coordinates, so the host's server can
-                // report error positions against real lines.
-                range,
-            ]);
-    }
-
-    doCommand(command: string, user: string | null): Promise<any> {
-        return this._service?.request(command, [user]);
     }
 }
 
 export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDelegate {
-    private _connected: boolean = false;
-    private _liveshare: vsls.LiveShare | null = null;
-    private _service: vsls.SharedService | null = null;
+    private _service: CollabService | null = null;
     private _evaluationDelegate: EvaluationDelegate | null = null;
     private _commandDelegate: CommandDelegate | null = null;
-    private _subscriptions: Disposable[] = [];
-    private _peersChanged: EventEmitter<vsls.PeersChangeEvent> = new EventEmitter<vsls.PeersChangeEvent>();
+    private readonly _peersChanged = new EventEmitter<CollabPeersChange>();
+    private readonly _subscriptions: Disposable[] = [];
 
-    constructor(outputEvent: Event<OutputMessage>) {
-        this._subscriptions.push(outputEvent((message: OutputMessage) => {
-            this._service?.notify('textDocument/output', message);
-        }));
+    constructor(private readonly _collab: CollabProvider, outputEvent: Event<OutputMessage>) {
+        this._subscriptions.push(
+            this._peersChanged,
+            _collab.onDidChangePeers((e) => this._peersChanged.fire(e)),
+            outputEvent((message: OutputMessage) => {
+                this._service?.notify(outputMethod, message);
+            }),
+        );
     }
 
-    get onPeersChanged(): Event<vsls.PeersChangeEvent> {
+    get onPeersChanged(): Event<CollabPeersChange> {
         return this._peersChanged.event;
     }
 
-    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string, range?: EvaluatedRange): Promise<EvaluationResult> {
+    /** The co-op service, once connect() has shared it. */
+    get service(): CollabService | null {
+        return this._service;
+    }
+
+    doEvaluate(textDocument: TextDocumentIdentifier, sourceCode: string, user?: string | null, range?: EvaluatedRange): Promise<EvaluationResult> {
         if (!this._evaluationDelegate) {
             return Promise.reject(new Error("No evaluation handler registered"));
         }
-
-        user = user || this._liveshare?.session?.user?.userName || 'unknown';
-
-        return this._evaluationDelegate.doEvaluate(textDocument, sourceCode, user, range);
+        return this._evaluationDelegate.doEvaluate(textDocument, sourceCode, user || this._collab.userName || 'unknown', range);
     }
 
     doCommand(command: string, user?: string): void {
         if (!this._commandDelegate) {
             throw new Error("No evaluation handler registered");
         }
-
         return this._commandDelegate.doCommand(command, user);
     }
 
     async connect(evaluationDelegate: EvaluationDelegate, commandDelegate: CommandDelegate): Promise<void> {
-        if (this._connected) {
-            await this.disconnect();
-        }
-
         this._evaluationDelegate = evaluationDelegate;
         this._commandDelegate = commandDelegate;
 
-        this._liveshare = await vsls.getApi();
-        if (!this._liveshare) {
-            throw new Error("LiveShare API not available");
+        const service = await this._collab.getService(serviceName);
+        if (!service) {
+            throw new Error(`No ${this._collab.displayName} session.`);
+        }
+        this._service = service;
+
+        for (const command of internalCommands) {
+            this._subscriptions.push(service.onRequest(command, ([user], sender) => {
+                return this._commandDelegate?.doCommand(command, sender ?? user);
+            }));
         }
 
-        this._subscriptions.push(this._liveshare.onDidChangePeers((e) => {
-            this._peersChanged.fire(e);
+        this._subscriptions.push(service.onRequest(evaluateMethod, ([docUri, sourceCode, guestUser, range], sender) => {
+            return this.evaluateForGuest(docUri, sourceCode, sender ?? guestUser, range);
         }));
-
-        this._service = await this._liveshare.shareService('supercollider');
-
-        // Set up request handler for guest evaluation
-        if (this._service) {
-            for (const command of internalCommands) {
-                this._service.onRequest(command, async ([context, user]) => {
-                    return this._commandDelegate?.doCommand(command, user);
-                });
-            }
-
-            this._service.onRequest(
-                'textDocument/evaluateSelection',
-                async ([context, docUri, sourceCode, guestUser, range]) => {
-                    if (!this._evaluationDelegate) {
-                        return { error: "No evaluation handler registered" };
-                    }
-
-                    docUri = docUri.replace("file:/", "vsls:/")
-                    docUri = this._liveshare?.convertSharedUriToLocal(Uri.parse(docUri));
-
-                    try {
-                        const textDocument: TextDocumentIdentifier = { uri: docUri.toString() };
-                        // Forward the request to the delegate and return its response
-                        return await this._evaluationDelegate.doEvaluate(textDocument, sourceCode, guestUser, range);
-                    } catch (error) {
-                        return {
-                            error: `Error handling evaluation: ${error.message || "Unknown error"}`
-                        };
-                    }
-                }
-            );
-        }
-
-        this._connected = true;
     }
 
-    async disconnect(): Promise<void> {
-        if (this._service) {
-            // Unregister any handlers
-            this._service = null;
+    private async evaluateForGuest(docUri: string, sourceCode: string, user: string, range?: EvaluatedRange): Promise<EvaluationResult | { error: string }> {
+        if (!this._evaluationDelegate) {
+            return { error: "No evaluation handler registered" };
         }
-        this._connected = false;
-        this._evaluationDelegate = null;
+        try {
+            const localUri = this._collab.toLocalUri(Uri.parse(docUri));
+            if (!localUri) {
+                return { error: `Not a shared document: ${docUri}` };
+            }
+            // The language server finds the document by URI, and the host may
+            // not have opened a file the guest is evaluating from.
+            await workspace.openTextDocument(localUri);
+            return await this._evaluationDelegate.doEvaluate({ uri: localUri.toString() }, sourceCode, user, range);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { error: `Error handling evaluation: ${message || "Unknown error"}` };
+        }
     }
 
     dispose() {
-        this.disconnect();
+        this._subscriptions.forEach((s) => s.dispose());
+        this._service = null;
+        this._evaluationDelegate = null;
+        this._commandDelegate = null;
     }
 }
-
-export async function onLiveshareSession(callback: (r: vsls.Role, s: string) => void): Promise<Disposable> {
-    const liveshare = await vsls.getApi();
-    if (!liveshare) {
-        throw new Error("LiveShare API not available");
-    }
-
-    // If we already have a session, call the callback immediately
-    if (liveshare.session) {
-        callback(liveshare.session.role, liveshare.session.id);
-    }
-
-    return liveshare.onDidChangeSession((event: vsls.SessionChangeEvent) => {
-        callback(
-            event.session?.role || vsls.Role.None,
-            event.session?.id || ""
-        );
-    });
-}
-

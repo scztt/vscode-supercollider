@@ -54,8 +54,6 @@ let evaluateUID = 0;
 const configuration = vscode.workspace.getConfiguration()
 const decoratorTimeout = 5000;
 
-import * as vsls from 'vsls';
-
 // Evaluation-result hovers carry a small-caps label, matching the alphabet the
 // LSP's own hover headers use (see LSPDatabase.sc: ᴄʟᴀꜱꜱ / ᴍᴇᴛʜᴏᴅ / ᴇɴᴠ ᴠᴀʀ).
 // Without one, a result hover and a class hover look alike on the same line.
@@ -430,7 +428,6 @@ namespace EvaluateSelectionRequest {
 
 async function evaluateString(delegate: EvaluationDelegate, client, document: vscode.TextDocument, range: Range, kind: EvaluationKind = 'unknown', regionName?: string): Promise<EvaluateSelectionRequest.EvaluateSelectionResult> {
     const activeTextEditor = vscode.window.activeTextEditor;
-    const liveshare = await vsls.getApi();
 
     if (!activeTextEditor)
         return { compileError: undefined, result: undefined, error: 'No active editor to evaluate in.' };
