@@ -150,6 +150,11 @@
                         "default": "vsls",
                         "description": "EXPERIMENTAL: The collaboration extension co-op mode runs over. Every participant must use the same one."
                     },
+                    "supercollider.liveShareCoopPrompt": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When a Live Share or P2P Live Share session starts, offer to open the Co-op view (where co-op is turned on). Requires supercollider.enableLiveShareCoop."
+                    },
                     "supercollider.mcp.enabled": {
                         "type": "boolean",
                         "default": false,

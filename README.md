@@ -98,8 +98,7 @@ To see users names and improve functionality, create a file at `~/.vs-liveshare-
 ```
 
 Then:
-- When you start hosting a LiveShare session, you will be asked to enable Co-op mode. Choosing "No" here will start a regular non-Co-op session, where guests cannot execute code.
-though they will not e.g. hear sound.
+- When you host or join a session, you are offered the **Co-op** view in the SuperCollider sidebar (Return opens it); co-op starts off, and its checkbox there turns it on. Until then the session is a regular one, where guests cannot execute code. *Don't show this again* turns the offer off (`supercollider.liveShareCoopPrompt`).
 
 Co-op can also run over [P2P Live Share](https://github.com/kermanx/p2p-live-share), an open-source alternative that needs no account: set `supercollider.liveShareCoopProvider` to `p2p`. Every participant must use the same provider. Guests need neither sclang nor SuperCollider installed: evaluation, server commands and language features all go through the host. This needs a P2P Live Share version with an extension API (EXPERIMENTAL, not released yet).
 

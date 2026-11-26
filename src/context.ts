@@ -792,40 +792,32 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 updateLiveshareSession();
             }));
 
+        // A session starting or ending. Co-op starts off: the prompt offers the
+        // Co-op view, where one click turns it on.
         const onSessionChanged = (session: CollabSession | null) => {
-            this._coopChangedEmitter.fire();
-            const enabled = workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false);
-            const role = session?.role ?? null;
-            const id = session?.id ?? null;
-            const provider = collab;
+            sessionRole = session?.role ?? null;
+            currentLiveShareSession = session?.id ?? null;
+            updateLiveshareSession();
+            const config = workspace.getConfiguration();
+            if (session && collab && config.get<boolean>('supercollider.enableLiveShareCoop', false)
+                && config.get<boolean>('supercollider.liveShareCoopPrompt', true)) {
+                offerCoopView(collab.displayName, session.role);
+            }
+        };
 
-            if (enabled && session && provider) {
-                const options = ['Yes', 'No'];
-
-                const description = role === 'host'
-                    ? `You are hosting a ${provider.displayName} session. Do you want to use co-op mode? THIS MEANS REMOTE USERS CAN EXECUTE CODE ON YOUR MACHINE.`
-                    : `You are joining a ${provider.displayName} session. Do you want to use co-op mode? This means you will be executing code on the host machine.`;
-
-                vscode.window.showQuickPick(options, {
-                    placeHolder: description,
-                    canPickMany: false,
-                    ignoreFocusOut: false
-                }).then((result) => {
-                    // The session may have ended, or the backend changed, while asking.
-                    if (collab !== provider || provider.session?.id !== id) {
-                        return;
-                    }
-                    if (result == 'Yes') {
-                        currentCoopSession = id;
-                    }
-                    sessionRole = role;
-                    currentLiveShareSession = id;
-                    updateLiveshareSession();
-                });
-            } else {
-                sessionRole = role;
-                currentLiveShareSession = id;
-                updateLiveshareSession();
+        const offerCoopView = async (providerName: string, role: CollabSession['role']) => {
+            const open = {
+                label: '$(live-share) Open SuperCollider Co-op',
+                description: role === 'host' ? 'let guests run code on your server' : 'run your code on the host',
+            };
+            const never = { label: 'Don\'t show this again', description: 'supercollider.liveShareCoopPrompt' };
+            const choice = await vscode.window.showQuickPick([open, never], {
+                placeHolder: `${providerName}: ${role === 'host' ? 'hosting' : 'joined'} a session. Co-op is off.`,
+            });
+            if (choice === open) {
+                await vscode.commands.executeCommand('supercolliderCoop.focus');
+            } else if (choice === never) {
+                await workspace.getConfiguration('supercollider').update('liveShareCoopPrompt', false, vscode.ConfigurationTarget.Global);
             }
         };
 
