@@ -3,3 +3,5 @@ out
 *.vsix
 .DS_Store
 .mcp.json
+bin/sc-audio-tap
+

@@ -25,11 +25,12 @@
     "main": "./out/extension.js",
     "icon": "icon.png",
     "scripts": {
-        "vscode:prepublish": "npm run compile",
+        "vscode:prepublish": "npm run compile && npm run build:audio-tap",
         "compile": "tsc -p ./ && npm run cp",
         "cp": "copyup src/commands/help/* out",
         "watch": "tsc -watch -p ./",
-        "build:grammar": "node syntaxes/src/supercollider.grammar.js && node syntaxes/src/scdoc.grammar.js"
+        "build:grammar": "node syntaxes/src/supercollider.grammar.js && node syntaxes/src/scdoc.grammar.js",
+        "build:audio-tap": "sh native/build.sh"
     },
     "contributes": {
         "configuration": [

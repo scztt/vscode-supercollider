@@ -13,3 +13,4 @@ models/**
 **/*.ts
 **/*.map
 syntaxes/src/**
+native/**
