@@ -165,6 +165,7 @@ function getHtml(): string {
         }
         .note { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 2px 0 6px 0; }
         .note:empty { display: none; }
+        .meter { display: block; width: 100%; height: 0; margin: 8px 0 4px 0; }
         .details {
             display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; margin: 6px 0 6px 20px;
             font-size: 11px; font-style: italic; color: var(--vscode-descriptionForeground);
@@ -208,6 +209,7 @@ function getHtml(): string {
                 <option value="500">0.5 s (steadiest)</option>
             </select></div>
             <label class="row indent"><input type="checkbox" id="guestMute"><span>Mute</span></label>
+            <canvas class="meter" id="meter" hidden title="Level of each channel as received, before your mute"></canvas>
             <dl class="details" id="guestDetails"></dl>
         </div>
         <div class="note error" id="guestError"></div>
@@ -228,6 +230,8 @@ function getHtml(): string {
                 this.underruns = 0;
                 this.skips = 0;
                 this.reported = 0;
+                this.peaks = new Float32Array(0);
+                this.metered = 0;
                 this.reset();
                 this.port.onmessage = (event) => this.message(event.data);
             }
@@ -247,6 +251,7 @@ function getHtml(): string {
                     if (m.channels !== this.channels) {
                         this.channels = m.channels;
                         this.ring = Array.from({ length: m.channels }, () => new Float32Array(this.size));
+                        this.peaks = new Float32Array(m.channels);
                     }
                     this.mixGains();
                 } else if (m.type === 'reset') {
@@ -339,7 +344,11 @@ function getHtml(): string {
                         out[0][i] = l * this.gain;
                         if (out[1]) out[1][i] = r * this.gain;
                     }
-                    for (let c = 0; c < this.channels; c++) this.ring[c][p] = 0;
+                    for (let c = 0; c < this.channels; c++) {
+                        const x = Math.abs(this.ring[c][p]);
+                        if (x > this.peaks[c]) this.peaks[c] = x;
+                        this.ring[c][p] = 0;
+                    }
                 }
                 this.pos += n;
                 if (jump !== null && jump > this.pos) {
@@ -352,7 +361,13 @@ function getHtml(): string {
                 return true;
             }
 
+            // Each channel's peak as received (before the guest's mute), ~30 times a second.
             report(fill) {
+                if (currentTime - this.metered >= 1 / 30) {
+                    this.metered = currentTime;
+                    this.port.postMessage({ type: 'levels', peaks: Array.from(this.peaks) });
+                    this.peaks.fill(0);
+                }
                 if (currentTime - this.reported < 0.25) return;
                 this.reported = currentTime;
                 this.port.postMessage({ type: 'status', bufferedMs: Math.max(0, fill) / sampleRate * 1000,
@@ -469,6 +484,7 @@ function getHtml(): string {
                 $('guestMute').checked = guest.muted;
                 $('guestMute').disabled = !guest.listening;
                 $('guestError').textContent = guest.error || '';
+                $('meter').hidden = !guest.listening;
                 renderGuestDetails();
             }
         }
@@ -806,7 +822,7 @@ function getHtml(): string {
                 guestNode.connect(guestGain);
                 guestGain.connect(guestCtx.destination);
                 guestCtx.destination.channelInterpretation = 'discrete';
-                guestNode.port.onmessage = (event) => guestStatus(event.data);
+                guestNode.port.onmessage = (event) => (event.data.type === 'levels' ? meterLevels(event.data.peaks) : guestStatus(event.data));
                 if (lastState) render(lastState);
             }
             applyGuestConfig();
@@ -917,6 +933,116 @@ function getHtml(): string {
             }).catch(failed);
         }
 
+        // ---- Guest level meter: one bar per channel, peak with decay and hold ----
+        const FLOOR = -60;
+        const meter = { db: [], hold: [], holdAt: [], clipAt: [], last: 0 };
+
+        function meterLevels(peaks) {
+            if (!guest) return;
+            const now = performance.now();
+            const dt = meter.last ? Math.min(0.5, (now - meter.last) / 1000) : 0;
+            meter.last = now;
+            if (meter.db.length !== peaks.length) {
+                meter.db = peaks.map(() => FLOOR);
+                meter.hold = peaks.map(() => FLOOR);
+                meter.holdAt = peaks.map(() => 0);
+                meter.clipAt = peaks.map(() => -Infinity);
+            }
+            peaks.forEach((peak, c) => {
+                const db = peak > 0 ? Math.max(FLOOR, 20 * Math.log10(peak)) : FLOOR;
+                meter.db[c] = Math.max(db, meter.db[c] - 24 * dt);       // falls 24 dB/s
+                if (db >= meter.hold[c]) {
+                    meter.hold[c] = db;
+                    meter.holdAt[c] = now;
+                } else if (now - meter.holdAt[c] > 1500) {
+                    meter.hold[c] = Math.max(db, meter.hold[c] - 24 * dt);
+                }
+                if (peak >= 0.999) meter.clipAt[c] = now;
+            });
+            drawMeter(now);
+        }
+
+        // One horizontal bar per channel, -60 dB at the left to 0 dB at the right.
+        function drawMeter(now) {
+            const canvas = $('meter');
+            const n = meter.db.length;
+            const row = n <= 8 ? 7 : n <= 16 ? 5 : 3;
+            const gap = n <= 16 ? 3 : 1;
+            const pad = n <= 16 ? 2 : 0;          // room for the labels' overhang
+            const rowsHeight = n * row + (n - 1) * gap + 2 * pad;
+            if (canvas.style.height !== rowsHeight + 'px') canvas.style.height = rowsHeight + 'px';
+            const width = canvas.clientWidth, height = canvas.clientHeight;
+            if (!width || !n) return;
+            const scale = window.devicePixelRatio || 1;
+            if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
+                canvas.width = Math.round(width * scale);
+                canvas.height = Math.round(height * scale);
+            }
+            const g = canvas.getContext('2d');
+            g.setTransform(scale, 0, 0, scale, 0, 0);
+            g.clearRect(0, 0, width, height);
+            const style = getComputedStyle(document.body);
+            const color = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
+            const track = color('--vscode-input-background', '#3c3c3c');
+            const zones = [   // [from dB, to dB, colour]
+                [FLOOR, -12, color('--vscode-charts-green', '#89d185')],
+                [-12, -3, color('--vscode-charts-yellow', '#cca700')],
+                [-3, 0, color('--vscode-charts-red', '#f14c4c')],
+            ];
+            const font = color('--vscode-font-family', 'sans-serif');
+            const labels = n <= 16 ? 16 : 0;   // channel numbers on the left
+            const barWidth = width - labels;
+            const x = (db) => labels + barWidth * (db - FLOOR) / (0 - FLOOR);
+            g.font = (n <= 8 ? 9 : 8) + 'px ' + font;
+            g.textAlign = 'right';
+            g.textBaseline = 'middle';
+            // Muted: the levels still show (what unmuting would play), dimmed.
+            const muted = guestConfig.muted;
+            for (let c = 0; c < n; c++) {
+                const y = pad + c * (row + gap);
+                if (labels) {
+                    g.fillStyle = color('--vscode-descriptionForeground', '#999');
+                    g.fillText(String(c + 1), labels - 4, y + row / 2 + 0.5);
+                }
+                g.fillStyle = track;
+                g.fillRect(labels, y, barWidth, row);
+                g.globalAlpha = muted ? 0.35 : 1;
+                for (const [from, to, fill] of zones) {
+                    const top = Math.min(to, meter.db[c]);
+                    if (top <= from) continue;
+                    g.fillStyle = fill;
+                    g.fillRect(x(from), y, x(top) - x(from), row);
+                }
+                if (meter.hold[c] > FLOOR) {
+                    g.fillStyle = zones.find(([from, to]) => meter.hold[c] <= to)[2];
+                    g.fillRect(Math.max(labels, x(meter.hold[c]) - 2), y, 2, row);
+                }
+                if (now - meter.clipAt[c] < 2000) {
+                    g.fillStyle = zones[2][2];
+                    g.fillRect(width - 4, y, 4, row);
+                }
+                g.globalAlpha = 1;
+            }
+            if (muted) {
+                g.font = 'bold 10px ' + font;
+                g.textAlign = 'center';
+                const text = 'MUTED';
+                const box = g.measureText(text).width + 12, boxHeight = Math.min(14, height);
+                const middle = labels + barWidth / 2;
+                g.fillStyle = color('--vscode-editor-background', '#1e1e1e');
+                g.fillRect(middle - box / 2, (height - boxHeight) / 2, box, boxHeight);
+                g.fillStyle = color('--vscode-foreground', '#ccc');
+                g.fillText(text, middle, height / 2 + 0.5);
+            }
+        }
+
+        function resetMeter() {
+            meter.db = [];
+            meter.last = 0;
+            const canvas = $('meter');
+            canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+        }
+
         function guestStatus(status) {
             if (!guest) return;
             playback = status;
@@ -933,6 +1059,7 @@ function getHtml(): string {
             if (guestNode) guestNode.port.postMessage({ type: 'reset' });
             playback = null;
             renderGuestDetails();
+            resetMeter();
         }
 
         // ---- Messages from the extension ---------------------------------------
@@ -946,6 +1073,7 @@ function getHtml(): string {
             'guest.config': (m) => {
                 guestConfig = { output: m.output, bufferMs: m.bufferMs, muted: m.muted };
                 applyGuestConfig();
+                drawMeter(performance.now());
             },
             'guest.close': guestClose,
         };
