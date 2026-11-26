@@ -137,6 +137,18 @@ function makeHTML(path: string, port: number) {
 
 let server = null
 let serverPort: number | null = null
+
+export function resolveHelpPath(rootUri: string, urlPath: string): string | null {
+    try {
+        const root = url.fileURLToPath(rootUri);
+        const filePath = url.fileURLToPath(rootUri + urlPath);
+        const relative = path.relative(root, filePath);
+        const outside = relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+        return outside ? null : filePath;
+    } catch {
+        return null;   // e.g. an encoded '/' in the path
+    }
+}
 let lastRootUri: string | null = null;
 let helpContext: SuperColliderContext | null = null;
 let frontendCache: { js: string, css: string } | null = null;
@@ -324,7 +336,13 @@ async function launchServer(rootUri): Promise<void> {
                             return;
                         }
 
-                        var filePath = url.fileURLToPath(rootUri + urlPath);
+                        // Only files in the help folder, never '../' outside it.
+                        var filePath = resolveHelpPath(rootUri, urlPath);
+                        if (!filePath) {
+                            response.writeHead(403);
+                            response.end('Forbidden');
+                            return;
+                        }
                         if (urlPath == './') {
                             filePath = './index.html';
                         }
@@ -400,7 +418,8 @@ async function launchServer(rootUri): Promise<void> {
 
                 const port = Math.floor(Math.random() * 55536) + 10000;
                 serverPort = port;
-                server.listen(port, () => {
+
+                server.listen(port, '127.0.0.1', () => {
                     console.log(`Help server started on port ${port}`);
                     resolve();
                 });
