@@ -102,6 +102,8 @@ Then:
 
 Co-op can also run over [P2P Live Share](https://github.com/kermanx/p2p-live-share), an open-source alternative that needs no account: set `supercollider.liveShareCoopProvider` to `p2p`. Every participant must use the same provider. Guests need neither sclang nor SuperCollider installed: evaluation, server commands and language features all go through the host. This needs a P2P Live Share version with an extension API (EXPERIMENTAL, not released yet).
 
+With co-op on, **Follow** (in the Co-op view) jumps your editor to code anyone else evaluates and highlights it with their name. While you are typing or clicking it only highlights, and only in a document you already have open.
+
 #### Co-op audio (EXPERIMENTAL, macOS host)
 
 The **Co-op** section of the SuperCollider sidebar turns co-op on and off, and streams the host's server to guests:

@@ -56,4 +56,6 @@ export interface CollabProvider extends vscode.Disposable {
     getService(name: string): Promise<CollabService | null>;
     /** Host: the local URI of a document a guest refers to by its shared URI. */
     toLocalUri(uri: vscode.Uri): vscode.Uri | undefined;
+    /** Host: the URI guests know a local document by, if it is shared. */
+    toSharedUri(uri: vscode.Uri): vscode.Uri | undefined;
 }

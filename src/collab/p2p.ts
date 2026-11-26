@@ -107,6 +107,9 @@ export class P2PCollabProvider implements CollabProvider {
         return this._api.session?.toLocalUri(uri);
     }
 
+    toSharedUri(uri: vscode.Uri): vscode.Uri | undefined {
+        return this._api.session?.toSharedUri(uri);
+    }
 
     dispose() {
         this._peersSubscription?.dispose();

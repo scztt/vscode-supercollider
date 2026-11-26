@@ -186,6 +186,7 @@ function getHtml(): string {
     <div class="note" id="sessionNote"></div>
 
     <label class="row"><input type="checkbox" id="coop"><span id="coopLabel">Co-op</span></label>
+    <label class="row indent" id="followRow" hidden><input type="checkbox" id="follow"><span>Follow: jump to code others run</span></label>
     <div class="note" id="coopNote"></div>
     <div class="note" id="settingNote" hidden>Co-op is off in settings. <a href="${enableSetting}">Turn on supercollider.enableLiveShareCoop</a>.</div>
 
@@ -452,6 +453,8 @@ function getHtml(): string {
                 : s.role === 'host' ? 'Guests evaluate in your sclang and play on your server. Only invite people you trust.'
                 : 'Your code runs in the host\\'s sclang. The post window is in the "SuperCollider Coop" output.';
             $('settingNote').hidden = !inSession || s.settingEnabled;
+            $('followRow').hidden = !s.coopActive;
+            $('follow').checked = s.follow;
 
             const host = s.coopActive && s.role === 'host' ? s.host : null;
             $('hostAudio').hidden = !host;
@@ -520,6 +523,7 @@ function getHtml(): string {
         const checked = (t) => t.checked;
         const selected = (t) => t.value;
         $('coop').addEventListener('change', action('coop', checked));
+        $('follow').addEventListener('change', action('follow', checked));
         $('stream').addEventListener('change', action('stream', checked));
         $('quality').addEventListener('change', action('quality', selected));
         $('channels').addEventListener('change', action('channels', selected));

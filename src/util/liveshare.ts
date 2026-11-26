@@ -1,6 +1,7 @@
 import { Disposable, Event, EventEmitter, OutputChannel, Uri, window, workspace } from "vscode";
 import { CollabPeersChange, CollabProvider, CollabService } from "../collab";
 import { EvaluationDelegate, EvaluationResult, CommandDelegate, OutputMessage, EvaluatedRange } from "../context";
+import { EvaluationStartEvent, onDidStartEvaluation } from "../evaluationEvents";
 import { internalCommands } from "../extension";
 
 // Co-op mode: guests evaluate code and run server commands on the host's
@@ -10,6 +11,23 @@ import { internalCommands } from "../extension";
 const serviceName = 'supercollider';
 const evaluateMethod = 'textDocument/evaluateSelection';
 const outputMethod = 'textDocument/output';
+const evaluatedMethod = 'textDocument/evaluated';
+
+/**
+ * Where someone evaluated code, as the host tells every guest: every
+ * evaluation runs on the host, so it sees them all.
+ */
+interface EvaluationLocation {
+    /** The document's shared URI. */
+    uri: string;
+    range: EvaluatedRange;
+    user: string;
+    /** Who sent it: 'host', or the evaluating guest's client id. */
+    origin: string;
+}
+
+/** Shows another participant's evaluation (co-op "follow"). */
+export type FollowHandler = (uri: Uri, range: EvaluatedRange, user: string) => void;
 
 interface TextDocumentIdentifier {
     uri: string;
@@ -19,8 +37,10 @@ export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, Comm
     private readonly _outputChannel: OutputChannel;
     private readonly _service: Promise<CollabService>;
     private readonly _subscriptions: Disposable[] = [];
+    // Marks this guest's own evaluations, which the host announces to everyone.
+    private readonly _clientId = Math.random().toString(36).slice(2);
 
-    constructor(private readonly _collab: CollabProvider) {
+    constructor(private readonly _collab: CollabProvider, private readonly _follow?: FollowHandler) {
         this._outputChannel = window.createOutputChannel("SuperCollider Coop", 'supercollider-log');
         this._outputChannel.show();
         this._service = this.connect();
@@ -42,6 +62,11 @@ export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, Comm
         this._subscriptions.push(service.onNotify(outputMethod, (message: OutputMessage) => {
             this._outputChannel.append(message.text);
         }));
+        this._subscriptions.push(service.onNotify(evaluatedMethod, (location: EvaluationLocation) => {
+            if (location.origin !== this._clientId) {
+                this._follow?.(Uri.parse(location.uri), location.range, location.user);
+            }
+        }));
         this._outputChannel.appendLine(`Connected to ${this._collab.displayName} session, id: ${this._collab.session?.id}`);
         return service;
     }
@@ -55,6 +80,7 @@ export class LiveshareGuestProxy implements Disposable, EvaluationDelegate, Comm
             // The guest's document coordinates, so the host's server can
             // report error positions against real lines.
             range,
+            this._clientId,
         ]);
     }
 
@@ -76,13 +102,14 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
     private readonly _peersChanged = new EventEmitter<CollabPeersChange>();
     private readonly _subscriptions: Disposable[] = [];
 
-    constructor(private readonly _collab: CollabProvider, outputEvent: Event<OutputMessage>) {
+    constructor(private readonly _collab: CollabProvider, outputEvent: Event<OutputMessage>, private readonly _follow?: FollowHandler) {
         this._subscriptions.push(
             this._peersChanged,
             _collab.onDidChangePeers((e) => this._peersChanged.fire(e)),
             outputEvent((message: OutputMessage) => {
                 this._service?.notify(outputMethod, message);
             }),
+            onDidStartEvaluation((e) => this._hostEvaluated(e)),
         );
     }
 
@@ -125,12 +152,28 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
             }));
         }
 
-        this._subscriptions.push(service.onRequest(evaluateMethod, ([docUri, sourceCode, guestUser, range], sender) => {
-            return this.evaluateForGuest(docUri, sourceCode, sender ?? guestUser, range);
+        this._subscriptions.push(service.onRequest(evaluateMethod, ([docUri, sourceCode, guestUser, range, origin], sender) => {
+            return this.evaluateForGuest(docUri, sourceCode, sender ?? guestUser, range, origin);
         }));
     }
 
-    private async evaluateForGuest(docUri: string, sourceCode: string, user: string, range?: EvaluatedRange): Promise<EvaluationResult | { error: string }> {
+    // The host's own evaluations, in documents guests can open.
+    private _hostEvaluated(e: EvaluationStartEvent) {
+        const shared = e.document.scheme === 'file' ? this._collab.toSharedUri(e.document) : undefined;
+        if (shared) {
+            this._service?.notify(evaluatedMethod, {
+                uri: shared.toString(),
+                range: {
+                    start: { line: e.range.start.line, character: e.range.start.character },
+                    end: { line: e.range.end.line, character: e.range.end.character },
+                },
+                user: this._collab.userName ?? 'Host',
+                origin: 'host',
+            } as EvaluationLocation);
+        }
+    }
+
+    private async evaluateForGuest(docUri: string, sourceCode: string, user: string, range?: EvaluatedRange, origin?: string): Promise<EvaluationResult | { error: string }> {
         if (!this._evaluationDelegate) {
             return { error: "No evaluation handler registered" };
         }
@@ -142,6 +185,10 @@ export class LiveshareHost implements Disposable, EvaluationDelegate, CommandDel
             // The language server finds the document by URI, and the host may
             // not have opened a file the guest is evaluating from.
             await workspace.openTextDocument(localUri);
+            if (range) {
+                this._service?.notify(evaluatedMethod, { uri: docUri, range, user, origin: origin ?? '' } as EvaluationLocation);
+                this._follow?.(localUri, range, user);
+            }
             return await this._evaluationDelegate.doEvaluate({ uri: localUri.toString() }, sourceCode, user, range);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

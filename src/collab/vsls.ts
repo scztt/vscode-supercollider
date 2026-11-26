@@ -105,6 +105,14 @@ export class VslsCollabProvider implements CollabProvider {
         return this._api.convertSharedUriToLocal(uri);
     }
 
+    toSharedUri(uri: vscode.Uri): vscode.Uri | undefined {
+        try {
+            return this._api.convertLocalUriToShared(uri);
+        } catch {
+            return undefined;   // outside the shared workspace
+        }
+    }
+
     dispose() {
         this._subscriptions.forEach((s) => s.dispose());
     }

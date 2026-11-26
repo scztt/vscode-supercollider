@@ -87,6 +87,8 @@ export interface CoopState {
     role: 'host' | 'guest' | null;
     sessionId: string | null;
     coopActive: boolean;
+    /** Jump to code other participants evaluate. */
+    follow: boolean;
     host: CoopAudioHostState | null;
     guest: CoopAudioGuestState | null;
 }

@@ -24,7 +24,8 @@ import {
     UDPMessageWriter
 } from './util/readerWriter';
 import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
-import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting } from './collab';
+import { CoopFollower } from './collab/follow';
+import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting, unavailableProviderMessage } from './collab';
 import { CoopAudioGuest, CoopAudioHost, CoopState, CoopWebview, ScsynthInfo } from './collab/audio';
 
 const lspAddress = '127.0.0.1';
@@ -177,13 +178,14 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
     // Co-op audio, while co-op is on: the host streams, a guest listens.
     coopAudioHost: CoopAudioHost | null = null;
     coopAudioGuest: CoopAudioGuest | null = null;
+    coopFollower: CoopFollower | null = null;
     /** The Co-op view's webview, when it is open (set by the view). */
     coopWebview: () => CoopWebview | undefined = () => undefined;
     private _coopChangedEmitter = new EventEmitter<void>();
     readonly onDidChangeCoop = this._coopChangedEmitter.event;
     private _readCoopState: () => CoopState = () => ({
         providerName: '', available: false, unavailableMessage: '', settingEnabled: false,
-        role: null, sessionId: null, coopActive: false, host: null, guest: null,
+        role: null, sessionId: null, coopActive: false, follow: false, host: null, guest: null,
     });
     private _setCoopEnabled: (on: boolean) => void = () => { };
 
@@ -445,6 +447,12 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             case 'output': this.coopAudioGuest?.setOutput(String(value)); break;
             case 'buffer': this.coopAudioGuest?.setBuffer(Number(value)); break;
             case 'volume': this.coopAudioGuest?.setVolume(Number(value)); break;
+            case 'follow':
+                if (this.coopFollower) {
+                    this.coopFollower.enabled = !!value;
+                    this._coopChangedEmitter.fire();
+                }
+                break;
         }
     }
 
@@ -675,6 +683,12 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         let sessionRole: CollabRole | null = null;
         let currentLiveShareSession: string | null = null;
         let currentCoopSession: string | null = null;
+        // Co-op "follow": jump to code the other participants evaluate.
+        const follower = this.coopFollower = new CoopFollower();
+        this.subscriptions.push(follower);
+        const follow = (uri: vscode.Uri, range: EvaluatedRange, user: string) => {
+            follower.show(uri, range, user);
+        };
         this.commandDelegate = this;
 
         const updateLiveshareSession = () => {
@@ -699,7 +713,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 this.commandDelegate = this;
             } else if (provider && sessionRole === 'host') {
                 if (!this.liveshareHost) {
-                    const host = this.liveshareHost = new LiveshareHost(provider, this.onOutputMessage);
+                    const host = this.liveshareHost = new LiveshareHost(provider, this.onOutputMessage, follow);
                     host.connect(this, this).then(() => {
                         if (this.liveshareHost === host && host.service) {
                             this.coopAudioHost = new CoopAudioHost(
@@ -724,7 +738,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 this.commandDelegate = this;
             } else if (provider && sessionRole === 'guest') {
                 if (!this.liveshareGuestProxy) {
-                    const proxy = this.liveshareGuestProxy = new LiveshareGuestProxy(provider);
+                    const proxy = this.liveshareGuestProxy = new LiveshareGuestProxy(provider, follow);
                     proxy.service.then((service) => {
                         if (this.liveshareGuestProxy === proxy) {
                             this.coopAudioGuest = new CoopAudioGuest(
@@ -766,6 +780,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 coopActive: enabled && session !== null && currentCoopSession === session.id,
                 host: this.coopAudioHost?.state ?? null,
                 guest: this.coopAudioGuest?.state ?? null,
+                follow: this.coopFollower?.enabled ?? false,
             };
         };
 
