@@ -24,7 +24,7 @@ import {
     UDPMessageWriter
 } from './util/readerWriter';
 import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
-import { CollabProvider, CollabRole, CollabSession, createCollabProvider } from './collab';
+import { CollabProvider, CollabRole, CollabSession, createCollabProvider, providerSetting } from './collab';
 
 const lspAddress = '127.0.0.1';
 
@@ -604,7 +604,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         var [disposable, _] = evaluateSelectionFeature.registerLanguageProvider();
         this.subscriptions.push(disposable);
 
-        // Co-op: guests of a Live Share session evaluate on the host's sclang.
+        // Co-op: guests of a co-op session evaluate on the host's sclang.
         let collab: CollabProvider | null = null;
         let collabSubscription: vscode.Disposable | null = null;
         let collabGeneration = 0;
@@ -722,29 +722,47 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             collab = null;
             sessionRole = null;
             currentLiveShareSession = null;
-            updateLiveshareSession();
+            updateLiveshareSession();   
 
+            let provider: CollabProvider;
             try {
-                const provider = await createCollabProvider();
+                provider = await createCollabProvider();
+            } catch (error) {
                 if (generation !== collabGeneration) {
-                    provider?.dispose();
                     return;
                 }
-                collab = provider;
-                if (provider) {
-                    collabSubscription = provider.onDidChangeSession(onSessionChanged);
-                    if (provider.session) {
-                        onSessionChanged(provider.session);
-                    }
+                const reason = error instanceof Error ? error.message : String(error);
+                console.warn('Co-op is unavailable:', error);
+                // Only tell someone who asked for co-op.
+                if (workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false)) {
+                    outputChannel.appendLine(`*** Co-op is unavailable: ${reason} ***`);
+                    const openSettings = 'Open Settings';
+                    vscode.window.showWarningMessage(`SuperCollider co-op is unavailable: ${reason}`, openSettings)
+                        .then((choice) => {
+                            if (choice === openSettings) {
+                                vscode.commands.executeCommand('workbench.action.openSettings', providerSetting);
+                            }
+                        });
                 }
-            } catch (error) {
-                console.warn('Failed to initialize co-op session handler:', error);
+                return;
+            }
+            if (generation !== collabGeneration) {
+                provider.dispose();
+                return;
+            }
+            collab = provider;
+            collabSubscription = provider.onDidChangeSession(onSessionChanged);
+            if (provider.session) {
+                onSessionChanged(provider.session);
             }
         };
 
         this.subscriptions.push(workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('supercollider.enableLiveShareCoop')) {
                 updateLiveshareSession()
+            }
+            if (e.affectsConfiguration(providerSetting)) {
+                connectCollab();
             }
         }));
 

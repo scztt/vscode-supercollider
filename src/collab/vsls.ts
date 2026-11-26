@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as vsls from 'vsls';
-import { CollabPeer, CollabPeersChange, CollabProvider, CollabService, CollabSession } from './types';
+import { CollabPeer, CollabPeersChange, CollabProvider, CollabService, CollabSession, CollabUnavailableError } from './types';
 
 const none: vscode.Disposable = { dispose() { } };
 
@@ -31,9 +31,12 @@ export class VslsCollabProvider implements CollabProvider {
     readonly onDidChangePeers = this._peersChanged.event;
 
     /** Null when Live Share is not installed. */
-    static async create(): Promise<VslsCollabProvider | null> {
+    static async create(): Promise<VslsCollabProvider> {
         const api = await vsls.getApi();
-        return api ? new VslsCollabProvider(api) : null;
+        if (!api) {
+            throw new CollabUnavailableError('Live Share (ms-vsliveshare.vsliveshare) is not installed.');
+        }
+        return new VslsCollabProvider(api);
     }
 
     private constructor(private readonly _api: vsls.LiveShare) {

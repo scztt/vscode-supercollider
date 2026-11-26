@@ -6,6 +6,14 @@ import * as vscode from 'vscode';
 
 export type CollabRole = 'host' | 'guest';
 
+/** Thrown by a provider's `create()` when its backend cannot be used; the message says why. */
+export class CollabUnavailableError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CollabUnavailableError';
+    }
+}
+
 export interface CollabSession {
     readonly role: CollabRole;
     /** The same for every participant of the session. */
