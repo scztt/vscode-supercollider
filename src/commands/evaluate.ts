@@ -50,29 +50,44 @@ const errorDecorator = vscode.window.createTextEditorDecorationType({
 
 let evaluateUID = 0;
 
-const configuration = vscode.workspace.getConfiguration()
 const decoratorTimeout = 5000;
+
+type HighlightMode = 'solid' | 'flash';
+
+function evaluateConfig() {
+    const config = vscode.workspace.getConfiguration('supercollider.evaluate');
+    return {
+        flashTime: config.get<integer>('flash_time', 50),
+        highlightMode: config.get<HighlightMode>('highlightMode', 'solid'),
+        flashDuration: config.get<integer>('flashDuration', 50),
+    }
+}
 
 import * as vsls from 'vsls';
 
 // Start and end execution actions
-async function onEndEvaluate(textEditor: TextEditor, range: Range, responseText: string, isError: boolean, flashDelay: Promise<void>) {
+async function onEndEvaluate(textEditor: TextEditor, range: Range, responseText: string, isError: boolean, flashDelay: Promise<void>, uid: number) {
     await flashDelay;
     textEditor.setDecorations(evaluateDecorator, []);
 
-    if (isError) {
-        textEditor.setDecorations(successDecorator, [])
-        textEditor.setDecorations(errorDecorator, [{
-            range: range,
-            hoverMessage: new MarkdownString(responseText),
-        }]);
-    }
-    else {
-        textEditor.setDecorations(errorDecorator, [])
-        textEditor.setDecorations(successDecorator, [{
-            range: range,
-            hoverMessage: new MarkdownString(responseText)
-        }]);
+    const resultDecorator = isError ? errorDecorator : successDecorator;
+    const otherDecorator = isError ? successDecorator : errorDecorator;
+
+    textEditor.setDecorations(otherDecorator, []);
+    textEditor.setDecorations(resultDecorator, [{
+        range: range,
+        hoverMessage: new MarkdownString(responseText),
+    }]);
+    const { highlightMode, flashDuration } = evaluateConfig();
+    if (highlightMode === 'flash') {
+        const decoration = [{ range, hoverMessage: new MarkdownString(responseText) }];
+        [[], decoration, []].forEach((d, i) => {
+            setTimeout(() => {
+                if (evaluateUID == uid) {
+                    textEditor.setDecorations(resultDecorator, d);
+                }
+            }, flashDuration * (i + 1));
+        });
     }
 }
 
@@ -93,14 +108,14 @@ function onStartEvaluate(textEditor: TextEditor, range: Range) {
         }
     }, decoratorTimeout);
 
-    const decoratorFlashTime = configuration.get<integer>('supercollider.evaluate.flash_time', 50);
+    const decoratorFlashTime = evaluateConfig().flashDuration;
     let evaluateFlashDelay = new Promise<void>((res, err) => {
         setTimeout(res, decoratorFlashTime);
     });
 
     return (text: string, isError: boolean) => {
         if (evaluateUID == currentEvaluateUID) {
-            onEndEvaluate(textEditor, range, text, isError, evaluateFlashDelay)
+            onEndEvaluate(textEditor, range, text, isError, evaluateFlashDelay, currentEvaluateUID)
         }
     }
 }
