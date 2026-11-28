@@ -124,6 +124,22 @@
                         "type": "boolean",
                         "default": false,
                         "description": "EXPERIMENTAL: Automatically start the MCP (Model Context Protocol) server when the extension activates, allowing Claude and other MCP clients to evaluate SuperCollider code and control the audio server."
+                    },
+                    "supercollider.evaluate.highlightMode": {
+                        "type": "string",
+                        "enum": ["solid", "flash"],
+                        "enumDescriptions": [
+                            "Keep the result highlight until the next evaluation",
+                            "Show the result highlight briefly, then clear it"
+                        ],
+                        "default": "solid",
+                        "description": "How an evaluated region is highlighted after evaluation."
+                        },
+                    "supercollider.evaluate.flashDuration": {
+                        "type": "integer",
+                        "default": 50,
+                        "minimum": 0,
+                        "description": "In flash mode, how long (ms) the result highlight stays before it clears."
                     }
                 }
             }
