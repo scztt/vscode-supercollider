@@ -25,7 +25,7 @@ import {
 } from './util/readerWriter';
 import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
 import { CoopFollower } from './collab/follow';
-import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting, unavailableProviderMessage } from './collab';
+import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting } from './collab';
 import { CoopAudioGuest, CoopAudioHost, CoopState, CoopWebview, ScsynthInfo } from './collab/audio';
 
 const lspAddress = '127.0.0.1';
@@ -846,7 +846,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             collabUnavailable = '';
             sessionRole = null;
             currentLiveShareSession = null;
-            updateLiveshareSession();   
+            updateLiveshareSession();
 
             let provider: CollabProvider;
             try {
