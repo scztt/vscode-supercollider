@@ -30,7 +30,7 @@ export class VslsCollabProvider implements CollabProvider {
     readonly onDidChangeSession = this._sessionChanged.event;
     readonly onDidChangePeers = this._peersChanged.event;
 
-    /** Null when Live Share is not installed. */
+    /** Throws a CollabUnavailableError when Live Share is not installed. */
     static async create(): Promise<VslsCollabProvider> {
         const api = await vsls.getApi();
         if (!api) {

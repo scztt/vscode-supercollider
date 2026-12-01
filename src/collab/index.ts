@@ -1,23 +1,18 @@
-import * as vscode from 'vscode';
+import { AnyCollabProvider } from './any';
 import { P2PCollabProvider } from './p2p';
-import { CollabProvider, CollabUnavailableError } from './types';
 import { VslsCollabProvider } from './vsls';
 
 export * from './types';
+export { AnyCollabProvider } from './any';
 
-export const providerSetting = 'supercollider.liveShareCoopProvider';
-
-export type CollabProviderKind = 'vsls' | 'p2p';
-
-export function configuredProviderKind(): CollabProviderKind {
-    return vscode.workspace.getConfiguration().get<CollabProviderKind>(providerSetting, 'vsls');
-}
-
-/** Throws a CollabUnavailableError, saying why, when the backend cannot be used. */
-export async function createCollabProvider(kind: CollabProviderKind = configuredProviderKind()): Promise<CollabProvider> {
-    switch (kind) {
-        case 'p2p': return P2PCollabProvider.create();
-        case 'vsls': return VslsCollabProvider.create();
-        default: throw new CollabUnavailableError(`Unknown co-op provider "${kind}" in ${providerSetting}.`);
-    }
+/**
+ * Every collaboration backend that is installed and usable; co-op runs over
+ * whichever one has a session. Throws a CollabUnavailableError, saying why for
+ * each backend, when none can be used.
+ */
+export function createCollabProvider(): Promise<AnyCollabProvider> {
+    return AnyCollabProvider.create([
+        () => VslsCollabProvider.create(),
+        () => P2PCollabProvider.create(),
+    ]);
 }

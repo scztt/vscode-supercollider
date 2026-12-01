@@ -4,7 +4,6 @@ import { CollabPeersChange, CollabProvider, CollabService, CollabSession, Collab
 
 const extensionId = 'kermanx.p2p-live-share';
 const supportedApiVersion = 1;
-const useVslsHint = 'Set supercollider.liveShareCoopProvider to "vsls" to use Microsoft Live Share instead.';
 
 /** Co-op over P2P Live Share (kermanx.p2p-live-share). */
 export class P2PCollabProvider implements CollabProvider {
@@ -24,7 +23,7 @@ export class P2PCollabProvider implements CollabProvider {
     static async create(): Promise<P2PCollabProvider> {
         const extension = vscode.extensions.getExtension<P2PLiveShareApi | undefined>(extensionId);
         if (!extension) {
-            throw new CollabUnavailableError(`P2P Live Share (${extensionId}) is not installed. ${useVslsHint}`);
+            throw new CollabUnavailableError(`P2P Live Share (${extensionId}) is not installed.`);
         }
         const version: string = extension.packageJSON?.version ?? 'unknown version';
 
@@ -39,12 +38,12 @@ export class P2PCollabProvider implements CollabProvider {
         if (api?.apiVersion === undefined) {
             throw new CollabUnavailableError(
                 `P2P Live Share ${version} has no extension API. Co-op over P2P needs a build of P2P Live Share `
-                + `with the extension API, which is not released yet. ${useVslsHint}`);
+                + `with the extension API, which is not released yet.`);
         }
         if (api.apiVersion !== supportedApiVersion) {
             throw new CollabUnavailableError(
                 `P2P Live Share ${version} has extension API version ${api.apiVersion}, `
-                + `but SuperCollider co-op needs version ${supportedApiVersion}. ${useVslsHint}`);
+                + `but SuperCollider co-op needs version ${supportedApiVersion}.`);
         }
         return new P2PCollabProvider(api);
     }

@@ -25,7 +25,7 @@ import {
 } from './util/readerWriter';
 import { LiveshareGuestProxy, LiveshareHost } from './util/liveshare';
 import { CoopFollower } from './collab/follow';
-import { CollabProvider, CollabRole, CollabSession, configuredProviderKind, createCollabProvider, providerSetting } from './collab';
+import { AnyCollabProvider, CollabRole, CollabSession, createCollabProvider } from './collab';
 import { CoopAudioGuest, CoopAudioHost, CoopState, CoopWebview, ScsynthInfo } from './collab/audio';
 
 const lspAddress = '127.0.0.1';
@@ -675,7 +675,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         this.subscriptions.push(disposable);
 
         // Co-op: guests of a co-op session evaluate on the host's sclang.
-        let collab: CollabProvider | null = null;
+        let collab: AnyCollabProvider | null = null;
         let collabSubscription: vscode.Disposable | null = null;
         let collabGeneration = 0;
         // Why `collab` is null, for the Co-op view: set when connecting fails.
@@ -769,9 +769,8 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         this._readCoopState = () => {
             const session = collab?.session ?? null;
             const enabled = workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false);
-            const kind = configuredProviderKind();
             return {
-                providerName: collab?.displayName ?? (kind === 'p2p' ? 'P2P Live Share' : 'Live Share'),
+                providerName: collab?.displayName ?? 'Live Share',
                 available: collab !== null,
                 unavailableMessage: collabUnavailable,
                 settingEnabled: enabled,
@@ -836,7 +835,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             }
         };
 
-        // (Re)connects to the collaboration backend, ending any co-op on the old one.
+        // Connects to every available collaboration backend (Live Share, P2P Live Share).
         const connectCollab = async () => {
             const generation = ++collabGeneration;
             collabSubscription?.dispose();
@@ -848,7 +847,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
             currentLiveShareSession = null;
             updateLiveshareSession();
 
-            let provider: CollabProvider;
+            let provider: AnyCollabProvider;
             try {
                 provider = await createCollabProvider();
             } catch (error) {
@@ -862,13 +861,7 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 // Only tell someone who asked for co-op; the Co-op view always shows it.
                 if (workspace.getConfiguration().get<boolean>('supercollider.enableLiveShareCoop', false)) {
                     outputChannel.appendLine(`*** Co-op is unavailable: ${reason} ***`);
-                    const openSettings = 'Open Settings';
-                    vscode.window.showWarningMessage(`SuperCollider co-op is unavailable: ${reason}`, openSettings)
-                        .then((choice) => {
-                            if (choice === openSettings) {
-                                vscode.commands.executeCommand('workbench.action.openSettings', providerSetting);
-                            }
-                        });
+                    vscode.window.showWarningMessage(`SuperCollider co-op needs Live Share or P2P Live Share. ${reason}`);
                 }
                 return;
             }
@@ -877,6 +870,9 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
                 return;
             }
             collab = provider;
+            if (provider.unavailableReasons.length) {
+                console.info('Co-op backends not used:', provider.unavailableReasons.join(' '));
+            }
             collabSubscription = provider.onDidChangeSession(onSessionChanged);
             if (provider.session) {
                 onSessionChanged(provider.session);
@@ -886,9 +882,6 @@ export class SuperColliderContext implements Disposable, EvaluationDelegate, Com
         this.subscriptions.push(workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('supercollider.enableLiveShareCoop')) {
                 updateLiveshareSession()
-            }
-            if (e.affectsConfiguration(providerSetting)) {
-                connectCollab();
             }
         }));
 

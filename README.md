@@ -100,7 +100,7 @@ To see users names and improve functionality, create a file at `~/.vs-liveshare-
 Then:
 - When you host or join a session, you are offered the **Co-op** view in the SuperCollider sidebar (Return opens it); co-op starts off, and its checkbox there turns it on. Until then the session is a regular one, where guests cannot execute code. *Don't show this again* turns the offer off (`supercollider.liveShareCoopPrompt`).
 
-Co-op can also run over [P2P Live Share](https://github.com/kermanx/p2p-live-share), an open-source alternative that needs no account: set `supercollider.liveShareCoopProvider` to `p2p`. Every participant must use the same provider. Guests need neither sclang nor SuperCollider installed: evaluation, server commands and language features all go through the host. This needs a P2P Live Share version with an extension API (EXPERIMENTAL, not released yet).
+Co-op also runs over [P2P Live Share](https://github.com/kermanx/p2p-live-share), an open-source alternative that needs no account. There is nothing to choose: co-op uses whichever of the two your session is in, and works as long as at least one is installed. Guests need neither sclang nor SuperCollider installed: evaluation, server commands and language features all go through the host. This needs a P2P Live Share version with an extension API (EXPERIMENTAL, not released yet).
 
 With co-op on, **Follow** (in the Co-op view) jumps your editor to code anyone else evaluates and highlights it with their name. While you are typing or clicking it only highlights, and only in a document you already have open.
 
